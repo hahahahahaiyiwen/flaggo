@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use serde_json::Value;
@@ -34,10 +34,33 @@ pub struct Capture {
 impl Capture {
     pub async fn run<F: std::future::Future>(&self, future: F) -> F::Output {
         use tracing::instrument::WithSubscriber as _;
+        // With only one registered dispatch, tracing caches interest from the
+        // first caller's thread, which may be an unobserved parallel test.
+        static UNOBSERVED: LazyLock<tracing::Dispatch> =
+            LazyLock::new(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+        LazyLock::force(&UNOBSERVED);
         future
             .with_subscriber(tracing_subscriber::registry().with(self.clone()))
             .await
     }
+}
+
+#[tokio::test]
+async fn captures_callsite_first_used_on_an_unobserved_thread() {
+    fn emit(source: &str) {
+        tracing::info!(source);
+    }
+
+    let capture = Capture::default();
+    capture
+        .run(async {
+            std::thread::spawn(|| emit("outside")).join().unwrap();
+            emit("inside");
+        })
+        .await;
+    let events = capture.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].fields["source"], "inside");
 }
 
 struct Fields<'a>(&'a mut BTreeMap<String, Value>);
