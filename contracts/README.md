@@ -174,6 +174,55 @@ The `Contracts` GitHub Actions workflow runs the local Tetris and Adaptive
 Worker real-host integrations in dedicated jobs rather than folding them into
 the workspace `npm test` gate.
 
+### Qualify the public SDK and local learning loop
+
+Use the [six-participant guide at its recorded revision](https://github.com/hahahahahaiyiwen/flaggo/blob/43489f4ef6563f85a17b01700ea660033bdf0d4d/contracts/COMPONENTS.md).
+From a clean checkout, use Node 20.19+ or 22.12+, npm, the pinned Rust
+toolchain (with a native linker), and Python 3.12. Prepare the root
+[analysis virtual environment](../examples/README.md#python-environment-for-live-analysis),
+then run these commands from the repository root:
+
+```text
+git rev-parse HEAD
+npm ci
+python -m pip install -r contracts/conformance/requirements.txt
+python contracts/conformance/validate.py
+npm run check:openapi
+npm run check:package
+npm run test:tetris-full-loop
+```
+
+`check:package` bundles the public exports, packs the **local** SDK, installs
+the tarball into a fresh temporary npm project outside the workspace, and
+compiles and runs a strict ESM/NodeNext TypeScript application. It needs npm
+registry access for dependencies, not a published `@flaggo/sdk`. It exercises
+the configuration, management, runtime and OpenTelemetry entry points with
+the [deployment configuration](fixtures/deployment/01-generate-runtime-configuration.json),
+[ready PUT](fixtures/management/decision-contract/03-put-ready.json),
+[exact decision](fixtures/runtime/decisions/01-rule-result.json),
+[receipt](fixtures/telemetry/01-decision-received.json) and
+[429](fixtures/errors/rate-01-rate-limited.json) golden cases. These are
+independent examples, not successive HTTP responses for one version.
+
+The [real-host gate](../examples/tetris-integration/README.md#rust-full-loop-acceptance)
+first deploys the default-only PUT fixture and evaluates its exact version.
+It then deploys the authored Tetris version under the same name. The game,
+not the SDK, selects and applies gravity. SDK receipts describe returned
+decisions; application logs and metrics describe selections and gameplay.
+Neither establishes ingestion. The final JSON independently reports durable
+OTLP batches, materialized observations/provenance and checkpoint, reviewed
+draft and Candidate identity, active executable provenance, and a subsequent
+SDK/REST decision verified again after restart.
+
+For machine-readable evidence, after the build run
+`node examples/tetris-integration/run.mjs --deterministic-analysis > local-full-loop.json`.
+Record the checkout revision alongside the JSON and the SDK version printed
+by `check:package`. Digests identify content; ports, timestamps and attempt
+IDs are run-specific. This gate uses a deterministic provider and loopback
+services with local SQLite. It does **not** certify registry publication,
+live-model quality, browser-to-host networking/CORS, a hosted website,
+multi-host behavior, or production authentication and tenant isolation.
+
 ## Run the fixture server
 
 ```powershell

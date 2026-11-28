@@ -8,8 +8,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { diag, DiagConsoleLogger, DiagLogLevel } from "@opentelemetry/api";
-import { createDecisionClient } from "../../packages/sdk-typescript/dist/runtime/index.js";
-import { resourceScopePath } from "../../packages/sdk-typescript/dist/configuration/index.js";
+import { createDecisionClient } from "@flaggo/sdk/runtime";
+import { resourceScopePath } from "@flaggo/sdk/configuration";
+import { createContractClient } from "@flaggo/sdk/management";
 
 import {
   createHostLifecycle,
@@ -52,13 +53,15 @@ async function runIntegration(lifecycle) {
   });
   const proxy = await startRecordingProxy(hosts.otelIngestionUrl);
   lifecycle.trackHost(proxy);
+  const services = {
+    contractServiceUrl: hosts.contractUrl,
+    decisionServiceUrl: hosts.decisionUrl,
+    otlpIngestionUrl: proxy.url,
+  };
+  const defaultDecision = await verifyDefaultActivation(hosts, services, lifecycle.signal);
   const deployed = await deployTetrisContract({
     exampleDirectory,
-    services: {
-      contractServiceUrl: hosts.contractUrl,
-      decisionServiceUrl: hosts.decisionUrl,
-      otlpIngestionUrl: proxy.url,
-    },
+    services,
     fetch: hosts.fetch,
     signal: lifecycle.signal,
   });
@@ -447,6 +450,7 @@ async function runIntegration(lifecycle) {
     status: "passed",
     coreImplementation: "rust",
     analysisMode: analysisMode ?? "disabled",
+    defaultDecision,
     contractDigest: deployed.deployment.contractDigest,
     executableDigest: deployed.deployment.activeExecutableDigest,
     headlessSessions: episodes,
@@ -478,6 +482,32 @@ async function runIntegration(lifecycle) {
     },
     retiredRuntimeFields: "absent",
   }, null, 2)}\n`);
+}
+
+async function verifyDefaultActivation(hosts, services, signal) {
+  const fixture = JSON.parse(await readFile(resolve(repositoryRoot,
+    "contracts/fixtures/management/decision-contract/03-put-ready.json"), "utf8"));
+  const contract = fixture.request.body;
+  const client = createContractClient({
+    baseUrl: hosts.contractUrl, authority: hosts.authority, fetch: hosts.fetch,
+  });
+  const { value: version, metadata } = await client.deploy(contract, { signal });
+  assert.equal(metadata.status, 201);
+  assert.equal(version.status, "ready");
+  assert.equal(version.contractDigest, fixture.expected.body.contractDigest);
+  assert.equal(version.activeExecutableDigest, fixture.expected.body.activeExecutableDigest);
+  const defaultDecision = await decideWithSdk({
+    runtimeConfig: {
+      format: "flaggo.runtime-config/v2", authority: hosts.authority, services,
+      bindings: { [contract.name]: { contractDigest: version.contractDigest } },
+    },
+    fetch: hosts.fetch, contractName: contract.name, attributes: { _random: 0.42 },
+  });
+  assert.deepEqual(defaultDecision, {
+    result: contract.result.default, evaluation: { source: "default" },
+    contractDigest: version.contractDigest, executableDigest: version.activeExecutableDigest,
+  });
+  return defaultDecision;
 }
 
 async function runAsyncAnalysisActivationCheck({
