@@ -4,8 +4,9 @@
 
 This document is the canonical map of how Flaggo clients, runnable apps,
 workers, and durable stores participate in the end-to-end lifecycle. Detailed
-wire behavior remains authoritative under `contracts/`; app-specific documents
-define each boundary in more depth.
+wire behavior remains authoritative under `contracts/`. The
+[six-participant contract map](../../../contracts/COMPONENTS.md) links each
+exchange and commit point to its schema, capability or executable fixture.
 
 Five runnable composition roots are implemented:
 
@@ -142,14 +143,14 @@ Async Analysis never writes Executable Store or runtime authority directly.
 | Application and SDK | Client boundary, implemented | Authored contract bindings, application attributes, immutable runtime configuration | Complete `RuntimeInput`, decision use, decision-received telemetry, and ordinary app telemetry | Discover a moving contract version, grant runtime authority, or treat decision receipt as proven exposure |
 | Contract Service | Web API plus activation worker, implemented | Management requests and immutable candidate submissions | Accepted contract identity, management current pointer, executable artifacts and provenance, candidate validation, and atomic activation | Evaluate runtime requests, ingest evidence, correlate observations, or delegate activation authority |
 | Decision Service | Web API, implemented | Exact contract name and digest, complete input, accepted contract, and active executable | One bounded `RuntimeDecision`; no semantic per-request durable state | Select latest versions, generate or activate executables, query evidence, or run analysis |
-| OTel Ingestion | Web API plus retention worker, implemented | OTLP/HTTP export requests and inbox retention settings | Durable Raw OTLP Inbox append, capacity accounting, and receipt-age retention | Extract declared authority, select contract evidence, materialize signals, or delete based on consumer progress |
+| OTel Ingestion | Web API plus retention worker, implemented | OTLP/HTTP export requests and inbox retention settings | Whole-batch authorization of declared Resource scopes, durable Raw OTLP Inbox append, capacity accounting, and receipt-age retention | Select contract evidence, materialize signals, or delete based on consumer progress |
 | Evidence Materializer | Background worker, implemented | Retained inbox batches and optional current-contract catalog | Evidence Store observations, inbox provenance, diagnostics, conflicts, catalog cache, and forward checkpoint | Acknowledge ingestion, own inbox retention, correlate evidence, revisit completed batches after catalog changes, or generate candidates |
 | Async Analysis | Background worker, implemented | Exact current contracts and materialized Evidence Store observations | Analysis-run state, evidence selection and method provenance, and immutable candidate proposals | Read Raw OTLP as a fallback, write activation state, bypass candidate validation, or enter the runtime request path |
 
 Operator Console is a planned management client rather than a server authority.
 It must use service APIs and cannot gain authority by reading or writing store
-tables directly. Any future authentication authorizes loaded resources rather
-than selecting them by credential claims.
+tables directly. Credentials do not select a resource; policy authorizes the
+operation on the explicitly addressed resource.
 
 ## Durable-state ownership
 
@@ -181,9 +182,11 @@ project.
 | Derive current telemetry scope | Evidence Materializer | Declared authority from required OTLP Resource attributes; not authentication authority |
 | Interpret evidence | Async Analysis | Evidence scoped to an exact contract digest and recorded provenance |
 
-Authentication for OTel writes is not implemented. OTel Ingestion therefore
-does not establish authority from credentials; Evidence Materializer derives
-the current declared evidence scope from `flaggo.*` Resource attributes.
+OTel Ingestion authenticates the producer through an injected policy and
+authorizes every declared Resource scope before appending the batch with its
+authorization envelope. The local binary explicitly uses `TrustedLocal`.
+Evidence Materializer rechecks the envelope and derives evidence scope from
+the `flaggo.*` Resource attributes; those attributes are not credentials.
 Decision observations preserve the exact contract digest emitted by the SDK as
 a source fact. That fact does not eagerly associate ordinary application
 observations with a contract; Async Analysis still interprets which

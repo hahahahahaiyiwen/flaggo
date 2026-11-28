@@ -115,13 +115,12 @@ abstraction before they can become candidate evidence.
 
 An application does not need the Flaggo SDK to send telemetry to Flaggo OTel
 Ingestion. It can emit standard OTLP logs, metrics, or traces directly through
-any OpenTelemetry SDK or Collector. For Phase 4, authentication may be added
-later; declared routing authority uses the `flaggo.tenant`,
-`flaggo.application`, and `flaggo.environment` OTel Resource attributes. The
-receiver verifies only transport and the signal-specific export-request
-message; it neither validates nor extracts those attributes. Authority,
-candidate records, timestamps, observation identities, and source keys are
-derived asynchronously by the Evidence Materializer. All three `flaggo.*`
+any OpenTelemetry SDK or Collector. Declared routing authority uses the
+`flaggo.tenant`, `flaggo.application`, and `flaggo.environment` OTel Resource
+attributes. The receiver validates these scopes and authorizes the batch
+through its injected policy (`TrustedLocal` in the local binary). Candidate
+records, timestamps, observation identities, and source keys are derived
+asynchronously by the Evidence Materializer. All three `flaggo.*`
 attributes are required non-empty strings; `service.name` and deployment
 environment attributes are not authority fallbacks.
 
