@@ -49,10 +49,10 @@ GET  /health/live
 GET  /health/ready
 ```
 
-The Runtime API currently has no authentication boundary. The route's
-`contractName + contractDigest` identifies the exact accepted contract, and
-`contractDigest` identifies its activation. Future authentication must
-authorize that already loaded resource rather than select it.
+The Runtime API authorizes the operation on the route's explicit
+tenant/application/environment/name through an injected security policy.
+The local binary uses `TrustedLocal`. The scoped name and `contractDigest`
+identify the exact accepted contract; the digest identifies its activation.
 
 ## State and dependencies
 

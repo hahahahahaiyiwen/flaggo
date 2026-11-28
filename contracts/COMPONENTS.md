@@ -1,0 +1,156 @@
+# Contracts of the six participants
+
+The application and TypeScript SDK are **one external client**, not a sixth server.
+The other five participants serve requests or run workers. These are boundaries of
+responsibility, not a prescribed process layout. OpenAPI and OTLP govern wire
+exchanges; the two worker sections below describe Rust capabilities, not new APIs.
+
+| Participant | Caller or trigger | What success establishes |
+| --- | --- | --- |
+| [Application + SDK](#application--typescript-sdk) | Application calls `decide` | Client received a decision; only the application knows whether it used it. |
+| [Contract Service](#contract-service) | Deployment tooling, management clients and workers | A deployed version is ready; admitting a Candidate and activating it are distinct writes. |
+| [Decision Service](#decision-service) | SDK or direct runtime client | One exact-version evaluation returned; no durable request state. |
+| [OTLP Ingestion](#otlp-ingestion) | Application exporter or Collector | One full export was durably appended, not necessarily materialized. |
+| [Evidence Materializer](#evidence-materializer) | Worker reads retained inbox batches | Evidence effects and the forward checkpoint committed together. |
+| [Async Analysis](#async-analysis) | Coordinator schedules a learning cycle | An attempt may hand off; a terminal cycle records its outcome, never an activation. |
+
+## Application + TypeScript SDK
+
+Deployment supplies [runtime configuration](schemas/deployment-models-v3.schema.json)
+with scope, endpoints and exact name-to-digest bindings. The application supplies
+decision attributes. The [SDK client](../packages/sdk-typescript/src/runtime/client.ts)
+constructs the complete `RuntimeInput` (including `_random`) once per call, requests
+the bound version and validates the `RuntimeDecision`. Transport retries within the
+call reuse the input; a new `decide` call is not a replay token.
+
+On a successful response the SDK emits one [`flaggo.decision.received` log](fixtures/telemetry/01-decision-received.json)
+through the application's OpenTelemetry logger, then returns the response.
+The application decides **whether and how to apply the result**. Its ordinary logs,
+metrics or traces can describe actual use or an outcome; it should not emit a second
+receipt. The [event schema](schemas/telemetry-events-v1.schema.json) describes a local
+observation, not proof of application, successful export or durable ingestion.
+Decision evaluation does not call or wait for the telemetry pipeline.
+
+## Contract Service
+
+Deployment and management clients use [Management v4](openapi/flaggo-management-v4.yaml)
+and its [models](schemas/management-models-v4.schema.json). The addressed resource is
+`(tenant, application, environment, contractName)`; `contractDigest` identifies immutable
+content including declared authority. Route and body must agree. Identity does not
+grant access: an injected policy authorizes operations on the addressed resource.
+Materializer and Analysis read the scoped current catalog; Analysis also reads the
+current contract. Management's current version by name is **not** the runtime selector.
+
+Validation computes a digest without writing. An idempotent deploy publishes the
+accepted version, bootstrap executable/activation and current pointer atomically;
+new versions are ready with a generated default, not accepted into a runtime gap.
+Contract Service alone owns contracts, executables and activation. It recompiles
+submitted rules and fences Candidate admission on current digest and live workspace
+ownership, including retries. An exact authorized retry returns the original admission
+with its current lifecycle; it does not reopen it. A separate activation (manual or
+paced worker) checks currentness and expected state versions before replacing the
+active executable; a conflict leaves authority unchanged. See the [lifecycle implementation](../modules/contract-application/src/lifecycle.rs),
+[authority capability](../modules/executable-store/src/authority.rs) and
+[deploy/read fixtures](fixtures/management/decision-contract/).
+
+## Decision Service
+
+The [Runtime v4 operation](openapi/flaggo-runtime-v4.yaml) takes a complete
+[`RuntimeInput`](schemas/runtime-models-v4.schema.json) for the full scoped name and
+**exact** `contractDigest`. Decision Service reads that accepted version, validates
+input, resolves one authoritative active executable for that digest, evaluates it and
+validates the result. HTTP 200 returns `RuntimeDecision`: result, evaluation provenance,
+contract digest and executable digest. The service neither applies the result nor
+writes authority or evidence. Authority read failure is not permission to serve a
+stale activation.
+
+Evaluation is deterministic for the same complete input and captured artifacts.
+A retry reads authority again: the [activation-change fixture](fixtures/runtime/decisions/05-retry-after-activation-change.json)
+reuses the input and contract digest but returns a different executable digest and
+result. See [runtime conformance](../modules/core-conformance/src/runtime.rs).
+
+## OTLP Ingestion
+
+An exporter (directly or through a Collector) sends upstream [OTLP export messages](https://github.com/open-telemetry/opentelemetry-proto/tree/v1.11.0/opentelemetry/proto).
+The [Flaggo OTLP/HTTP profile](otel/flaggo-otlp-http-profile-v2.json) selects signal
+paths, encodings, compression, limits and responses; there is no Flaggo export DTO.
+The [receiver](../modules/otlp-http/) authenticates the producer through an injected
+policy (`TrustedLocal` in the local binary), validates each Resource's declared
+tenant/application/environment and authorizes and admits the **whole batch**.
+A missing required scope or a denied Resource cannot cause a partial append.
+
+Ingestion owns the raw inbox and its receipt-age retention. Only after an atomic
+append of the decompressed bytes, transport metadata and producer/scope envelope
+does it return the matching OTLP success response. It neither selects evidence
+nor waits for a worker. Exporters can retry transient failures according to the
+profile; if acknowledgement was lost, retry can append a second batch. The inbox
+receipt is not an exactly-once token. See the [OTLP exchanges](fixtures/otlp/).
+
+## Evidence Materializer
+
+The worker reads forward after one global checkpoint. It rechecks the persisted
+authorization envelope, decodes signal items, recognizes the built-in SDK receipt
+without a catalog route, and selects ordinary signals by declared authority and
+source in the compiled current catalog. Unmatched ordinary signals produce no
+observation. A missing or mismatched authorization envelope yields a diagnostic,
+not observations. The worker owns projection, not raw retention or evidence interpretation.
+
+**One batch, from read to commit.** Field names below refer to the
+[inbox types](../modules/raw-otlp-inbox/src/lib.rs), [projection types](../modules/evidence-store/src/lib.rs)
+and [worker call site](../modules/evidence-materialization/src/materializer.rs).
+
+| Stage | Logical fields and meaning |
+| --- | --- |
+| Read `RawOtlpInboxBatch` | `inbox_batch_id`, `received_at`; `signal`, `wire_encoding`, `media_type`, `transport_compression`, `otlp_profile_version`; decompressed `payload`, `payload_length`, `payload_sha256`; `authorization` (profile, producer, scopes; absent only for migrated unverified batches). |
+| Supply context and preconditions | The [projector](../modules/evidence-materialization/src/projector.rs) takes the batch, compiled catalog and `MaterializerVersions` (`materializer`, `decoder`, `identity`, `projection`, `routing`). The worker passes `ProjectionClaim { epoch }` and `expected_checkpoint: Option<u64>` separately to `commit`; neither is a field on the input batch. The catalog ETag is refresh metadata, not evidence identity. |
+| Propose `EvidenceMaterializationCommit` | `key.versions`, `inbox_batch_id`, `observations[]`, `diagnostics[]`. Each observation write pairs `candidate_ordinal` with an observation: `observation_id`, `logical_source_id`, `content_digest`, `authority`, `source`, `observed_at_unix_nano`, `observed_time_source`, `payload_json`, `versions`, and optional `protocol_kind`, `decision_id`, `contract_digest`. `source` holds signal, instrumentation scope, signal name and signal-specific metric kind/unit or parent span name. Each diagnostic has `diagnostic_id`, `inbox_batch_id`, optional `candidate_ordinal`, `code`, `message` and optional `detail_json`. These are proposed writes, not counts. |
+| Receive `EvidenceStoreCommitResult` | `already_checkpointed`, `observations_created`, `duplicate_observations`, `provenance_created`, `diagnostics_created`, `conflicts_created`. In one transaction the store checks the epoch, resolves writes and advances the checkpoint to `inbox_batch_id`, even for an empty projection. With valid ownership an already covered batch is a no-op; a stale epoch, or a mismatched previous checkpoint for a new batch, fails with `ProjectionConflict` and no writes. |
+
+**Example:** suppose checkpoint 40, batch 41 contains one valid
+[`@flaggo/sdk` receipt](fixtures/otlp/01-logs-json.json) and its logical source is new.
+The worker proposes one observation (`protocol_kind = "decision.received"`, emitted
+decision ID and contract digest), no diagnostics. Commit creates one observation
+and its first provenance and advances to 41. If the identical export arrives as
+batch 42, its commit counts one duplicate, no new provenance, and advances to 42.
+Retrying batch 42 itself with a valid claim instead returns `already_checkpointed`
+with zero counts. Lookup uses `logical_source_id` alone across producer versions.
+Different content preserves the first row and records a conflict and diagnostic
+once per conflict ID. Restart from the stored checkpoint; a replaced worker must not
+advance it. See [projection policy](../modules/evidence-store/src/policy.rs),
+[atomic commit and fencing cases](../modules/core-conformance/src/evidence.rs)
+and [identity/conflict cases](../modules/core-conformance/src/evidence_policy.rs).
+
+## Async Analysis
+
+The coordinator discovers current learning contracts and queries **materialized**
+evidence with trusted scope, contract and declared-source constraints. Queries are
+live scoped reads, not a cycle-wide snapshot; saved datasets and the sealed manifest
+record what the analysis actually used. See the [query result schema](schemas/evidence-query-result-v1.schema.json)
+and [fixture](fixtures/evidence-query-result-v1.json). The workspace owns run records
+and artifacts. A claim binds scoped resource, workspace ID, attempt ID and epoch.
+Only the live owner may mutate the cycle; recovery uses a fresh claim, not the
+previous agent's authority.
+
+| From / trigger | Next state and durable effect |
+| --- | --- |
+| Coordinator polls; no eligible work, claim busy, or cadence not due | No new agent work. Eligibility starts at acceptance plus the evaluation interval. Reconcile any existing terminal journal before scheduling. |
+| Due contract with evidence sources; or open cycle for the same digest | Live claimant opens an `Active` cycle with a contract snapshot or resumes the existing cycle. Reserve bounded attempt/time allowance before launching a fresh agent session; recover a sealed proposal first. |
+| Attempt hands off; recoverable provider/tool failure, timeout or interrupted shutdown | Cycle stays open. Record a committed handoff or attempt failure as applicable. A new attempt resumes durable work, not the previous session. Attempt failure is not terminal `Failure`. |
+| Agent proposes nonempty rules for the current digest | Seal rules, manifest digest and original attempt provenance. Submit to Contract Service with **current** attempt/epoch ownership. Persist the matching `CandidateRecord` receipt. After interruption reuse the receipt or resubmit the same sealed proposal under the live claim before starting another agent. Never regenerate it to resolve an uncertain submission. |
+| Successful proposal with matching receipt and still-current digest | Terminal `Candidate` records that receipt. Contract Service's admission created or identified an executable, not an activation promise. Async Analysis does not modify the immutable accepted contract. |
+| Still current; analysis supports retaining the executable / evidence is insufficient | Terminal `NoChange` / `NoCandidate` respectively, each with a reason and no successful proposal. Neither changes runtime authority. |
+| Agent returns terminal failure or cycle allowance exhausted | Terminal `Failure` with a reason. No new active executable follows from that outcome. |
+| Current digest changed or disappeared | Coordinator marks `Superseding`, requests yield for a running attempt, then completes `Superseded` with optional replacement digest. Stale work cannot authorize admission or activation. |
+| Terminal outcome journal exists (including after a crash) | Reconcile `Terminal` status, next eligibility from the recorded completion time, and clear the current-cycle pointer. Identical completion is idempotent; a different outcome cannot replace it. |
+
+Execution recovery is distinct from Candidate submission: reserve an execution ID
+and exact request **before** launching. Only a new `Granted` reservation permits
+launch. An existing `Completed` receipt identifies the result artifact; existing
+`Pending` means the process *may already have run*. Reconcile the receipt; it is
+not permission to rerun. Completion is fenced on epoch and matching identity.
+
+See the [coordinator transitions](../modules/analysis-application/src/coordinator.rs),
+[proposal and execution tools](../modules/analysis-application/src/capabilities.rs),
+[workspace capability](../modules/analysis-workspace/src/provider.rs),
+[recovery policy](../modules/analysis-workspace/src/policy.rs) and
+[executable policy cases](../modules/analysis-workspace/tests/policy.rs).

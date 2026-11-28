@@ -6,6 +6,10 @@ for Flaggo-owned wire and event behavior. The OTLP profile selects required
 capabilities from the upstream OpenTelemetry Protocol without redefining its
 payload messages. The conformance gate must remain green for every change.
 
+Start with the [six-participant contract map](COMPONENTS.md) for callers,
+inputs, outputs, ownership, commit points and retry behavior across the
+application/SDK and the five service and worker boundaries.
+
 ## Layout
 
 ```text
@@ -121,7 +125,8 @@ emission are deployment work, not part of this contract-only change.
 selects the Phase 4 OTLP/HTTP surface: logs, metrics, and traces; Protobuf and
 Protobuf JSON encodings; identity and gzip compression; the 64 MiB decompressed
 request limit; full-request OTLP success after durable inbox enqueue; standard
-OTLP failure responses; and no Phase 4 ingestion authentication. Upstream
+OTLP failure responses; and independent producer authentication and whole-batch
+authorization through an injected policy (`TrustedLocal` in the local binary). Upstream
 `opentelemetry-proto` definitions remain the payload authority. Flaggo defines
 no custom OTLP request model or OTLP OpenAPI operation.
 
