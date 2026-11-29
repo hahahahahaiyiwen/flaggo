@@ -322,7 +322,7 @@ async fn supports_bounded_aggregate_analysis_with_named_ctes() {
     assert!(capabilities.functions.contains(&"avg"));
     assert!(capabilities.features.contains(&"grouping"));
     assert_eq!(capabilities.relations[0].name, "observations");
-    assert_eq!(capabilities.relations[0].columns.len(), 16);
+    assert_eq!(capabilities.relations[0].columns.len(), 18);
     assert_eq!(
         serde_json::to_value(capabilities.relations[0].columns[0]).unwrap(),
         serde_json::json!({"name": "observation_sequence", "providerType": "INTEGER", "kind":"int64", "nullable":null})
@@ -752,6 +752,7 @@ fn limits() -> EvidenceQueryLimits {
 
 fn scope() -> EvidenceQueryScope {
     EvidenceQueryScope {
+        contract_name: "sample".into(),
         authority: authority(),
         contract_digest: digest(b"contract"),
         sources: vec![EvidenceSourceSelector {
@@ -783,6 +784,7 @@ fn observation(key: &str, observed_at_unix_nano: u64, value: i64) -> EvidenceObs
     let payload =
         serde_json::to_vec(&serde_json::json!({ "value": value })).expect("observation JSON");
     EvidenceObservation {
+        origin: flaggo_evidence_store::ObservationOrigin::LegacyUnknown,
         observation_id: digest(format!("observation:{key}").as_bytes()),
         logical_source_id: digest(format!("logical:{key}").as_bytes()),
         content_digest: digest(&payload),

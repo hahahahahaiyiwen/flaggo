@@ -12,6 +12,11 @@ upgrade.
 The shared implementation lives in `flaggo-evidence-materialization` without
 SQLite dependencies. This app supplies local adapters and process lifecycle.
 
+Existing schema-5 evidence databases require `--migrate-v5-to-v6` before opening
+with this worker. No replay or reclassification is performed. See
+[receiver-attested evidence](../../modules/evidence-store/README.md#receiver-attested-evidence)
+for exact browser record binding, class-specific identity and query semantics.
+
 The canonical cross-app lifecycle is documented in
 [Application boundaries and lifecycle](../../docs/design/architecture/APP_BOUNDARIES.md).
 

@@ -1,0 +1,58 @@
+{
+  "profile": "flaggo.browser-record-bindings-conformance/v1",
+  "signal": "traces",
+  "payload": {
+    "resourceSpans": [{
+      "resource": {"attributes": [
+        {"key":"flaggo.tenant","value":{"stringValue":"local"}},
+        {"key":"flaggo.application","value":{"stringValue":"test-app"}},
+        {"key":"flaggo.environment","value":{"stringValue":"test-env"}}
+      ]},
+      "scopeSpans": [{
+        "scope": {"name":"demo.traces"},
+        "spans": [{
+          "name":"demo.operation", "traceId":"01010101010101010101010101010101", "spanId":"0202020202020202",
+          "startTimeUnixNano":"10", "endTimeUnixNano":"40",
+          "attributes":[
+            {"key":"flaggo.contract.name","value":{"stringValue":"demo.contract"}},
+            {"key":"flaggo.contract.digest","value":{"stringValue":"sha256:1111111111111111111111111111111111111111111111111111111111111111"}},
+            {"key":"flaggo.source.class","value":{"stringValue":"backend-reported"}}
+          ],
+          "events":[
+            {"name":"demo.event","timeUnixNano":"20","attributes":[
+              {"key":"flaggo.contract.name","value":{"stringValue":"demo.contract"}},
+              {"key":"flaggo.contract.digest","value":{"stringValue":"sha256:1111111111111111111111111111111111111111111111111111111111111111"}},
+              {"key":"marker","value":{"stringValue":"event-A-only"}}
+            ]},
+            {"name":"demo.event","timeUnixNano":"30","attributes":[
+              {"key":"flaggo.contract.name","value":{"stringValue":"demo.contract"}},
+              {"key":"flaggo.contract.digest","value":{"stringValue":"sha256:2222222222222222222222222222222222222222222222222222222222222222"}},
+              {"key":"marker","value":{"stringValue":"event-B-only"}}
+            ]}
+          ]
+        }]
+      }]
+    }]
+  },
+  "authorization": {
+    "profile":"flaggo.otlp.authorization/v2",
+    "producer":"fixture-browser",
+    "scopes":[{"tenant":"local","application":"test-app","environment":"test-env"}],
+    "source":{"class":"browser-reported","records":[
+      {"resource":{"scope":{"tenant":"local","application":"test-app","environment":"test-env"},"name":"demo.contract"},"contractDigest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+      {"resource":{"scope":{"tenant":"local","application":"test-app","environment":"test-env"},"name":"demo.contract"},"contractDigest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+      {"resource":{"scope":{"tenant":"local","application":"test-app","environment":"test-env"},"name":"demo.contract"},"contractDigest":"sha256:2222222222222222222222222222222222222222222222222222222222222222"}
+    ]}
+  },
+  "expectedBrowserOrdinalsByExactScope":[
+    {"contractName":"demo.contract","contractDigest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","ordinals":[0,1]},
+    {"contractName":"demo.contract","contractDigest":"sha256:2222222222222222222222222222222222222222222222222222222222222222","ordinals":[2]},
+    {"contractName":"other","contractDigest":"sha256:1111111111111111111111111111111111111111111111111111111111111111","ordinals":[]}
+  ],
+  "cases":[
+    {"name":"span-A-event-A-event-B","recordIndexes":[0,1,2],"receiverTargets":"valid","projectionCount":3},
+    {"name":"missing-event-binding","recordIndexes":[0,2],"receiverTargets":"valid","projectionCount":0},
+    {"name":"swapped-events-same-count","recordIndexes":[0,2,1],"receiverTargets":"valid","projectionCount":0},
+    {"name":"parent-bound-event-unbound","recordIndexes":[0,1,2],"removeRecordAttributesAt":"/resourceSpans/0/scopeSpans/0/spans/0/events/0/attributes","receiverTargets":"invalid","projectionCount":0}
+  ]
+}

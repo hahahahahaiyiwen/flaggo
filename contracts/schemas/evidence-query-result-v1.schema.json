@@ -27,6 +27,7 @@
           }
         },
         "contractDigest": { "$ref": "#/$defs/digest" },
+        "contractName": { "$ref": "#/$defs/identifier", "description": "Exact name used for browser-bound reads. Absent in historical saved results." },
         "sources": {
           "type": "array",
           "minItems": 1,

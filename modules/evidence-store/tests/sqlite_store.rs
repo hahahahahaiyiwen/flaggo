@@ -334,7 +334,7 @@ async fn rejects_version_two_schema_without_migration() {
         Err(EvidenceStoreError::UnsupportedSchemaVersion {
             component: "evidence-store",
             found: 2,
-            expected: 5
+            expected: 6
         })
     ));
 }
@@ -363,18 +363,20 @@ async fn explicit_fence_migration_preserves_evidence_and_never_reuses_exhausted_
         .unwrap();
     store.close().await;
     let mut connection = SqliteConnection::connect(&url).await.unwrap();
-    sqlx::raw_sql("DROP TABLE evidence_projection_claim; UPDATE flaggo_schema_versions SET version=4 WHERE component='evidence-store';")
+    sqlx::raw_sql("ALTER TABLE evidence_observations DROP COLUMN source_class; ALTER TABLE evidence_observations DROP COLUMN bound_contract_name; DROP TABLE evidence_projection_claim; UPDATE flaggo_schema_versions SET version=4 WHERE component='evidence-store';")
         .execute(&mut connection).await.unwrap();
     assert!(matches!(
         SqliteEvidenceStore::connect(&url).await,
         Err(EvidenceStoreError::UnsupportedSchemaVersion {
             found: 4,
-            expected: 5,
+            expected: 6,
             ..
         })
     ));
     assert!(SqliteEvidenceStore::migrate_v4_to_v5(&url).await.unwrap());
     assert!(!SqliteEvidenceStore::migrate_v4_to_v5(&url).await.unwrap());
+    assert!(SqliteEvidenceStore::migrate_v5_to_v6(&url).await.unwrap());
+    assert!(!SqliteEvidenceStore::migrate_v5_to_v6(&url).await.unwrap());
     let store = SqliteEvidenceStore::connect(&url).await.unwrap();
     assert_eq!(store.forward_checkpoint().await.unwrap(), Some(1));
     assert_eq!(
@@ -417,6 +419,7 @@ fn commit(
 
 fn observation(content_key: &str, logical_key: &str, payload: &[u8]) -> EvidenceObservation {
     EvidenceObservation {
+        origin: flaggo_evidence_store::ObservationOrigin::LegacyUnknown,
         observation_id: digest(format!("observation:{content_key}").as_bytes()),
         logical_source_id: digest(format!("logical:{logical_key}").as_bytes()),
         content_digest: digest(payload),

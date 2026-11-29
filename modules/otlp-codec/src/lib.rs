@@ -4,11 +4,16 @@ use std::{
     fmt::{self, Display, Formatter},
 };
 
-use flaggo_contract::ResourceScope;
-use flaggo_raw_otlp_inbox::{OtlpSignal, OtlpWireEncoding};
+use flaggo_contract::{ContractResourceId, ResourceScope, digests::is_sha256_digest};
+use flaggo_raw_otlp_inbox::{BrowserRecordBinding, OtlpSignal, OtlpWireEncoding, ReportedSource};
 use opentelemetry_proto::tonic::collector::{
     logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest,
     trace::v1::ExportTraceServiceRequest,
+};
+use opentelemetry_proto::tonic::{
+    common::v1::{KeyValue, any_value},
+    metrics::v1::metric,
+    resource::v1::Resource,
 };
 use prost::Message;
 use serde::de::{self, Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
@@ -23,7 +28,6 @@ pub enum OtlpExportRequest {
 impl OtlpExportRequest {
     /// Validate every Resource, including Resources containing no observations.
     pub fn resource_scopes(&self) -> Result<Vec<ResourceScope>, OtlpDecodeError> {
-        use opentelemetry_proto::tonic::{common::v1::any_value, resource::v1::Resource};
         let resources: Vec<Option<&Resource>> = match self {
             Self::Logs(request) => request
                 .resource_logs
@@ -43,36 +47,86 @@ impl OtlpExportRequest {
         };
         let mut scopes = Vec::new();
         for resource in resources {
-            let resource =
-                resource.ok_or_else(|| OtlpDecodeError::new("Resource scope is required"))?;
-            let field = |key| {
-                let mut values = resource
-                    .attributes
-                    .iter()
-                    .filter(|attribute| attribute.key == key);
-                let value = values
-                    .next()
-                    .and_then(|attribute| attribute.value.as_ref())
-                    .and_then(|value| value.value.as_ref());
-                match (value, values.next()) {
-                    (Some(any_value::Value::StringValue(value)), None) => Ok(value.clone()),
-                    _ => Err(OtlpDecodeError::new(
-                        "Resource scope fields must be unique strings",
-                    )),
-                }
-            };
-            scopes.push(
-                ResourceScope::new(
-                    field("flaggo.tenant")?,
-                    field("flaggo.application")?,
-                    field("flaggo.environment")?,
-                )
-                .map_err(|_| OtlpDecodeError::new("Resource scope is invalid"))?,
-            );
+            scopes.push(resource_scope(resource)?);
         }
         scopes.sort();
         scopes.dedup();
         Ok(scopes)
+    }
+
+    /// Ordered, untrusted target claims. A receiver must authorize every exact
+    /// version before it commits this vector with the unchanged payload.
+    pub fn browser_record_targets(&self) -> Result<Vec<BrowserRecordBinding>, OtlpDecodeError> {
+        let mut records = Vec::new();
+        let mut push = |scope: &ResourceScope, attrs: &[KeyValue]| -> Result<(), OtlpDecodeError> {
+            let name = string_field(attrs, "flaggo.contract.name")?;
+            let digest = string_field(attrs, "flaggo.contract.digest")?;
+            if !is_sha256_digest(digest) {
+                return Err(OtlpDecodeError::new(
+                    "Invalid browser record contract digest",
+                ));
+            }
+            records.push(BrowserRecordBinding {
+                resource: ContractResourceId::new(scope.clone(), name.into())
+                    .map_err(|_| OtlpDecodeError::new("Invalid browser record contract name"))?,
+                contract_digest: digest.into(),
+            });
+            Ok(())
+        };
+        match self {
+            Self::Logs(req) => {
+                for resource in &req.resource_logs {
+                    let scope = resource_scope(resource.resource.as_ref())?;
+                    for log in resource
+                        .scope_logs
+                        .iter()
+                        .flat_map(|group| &group.log_records)
+                    {
+                        push(&scope, &log.attributes)?;
+                    }
+                }
+            }
+            Self::Traces(req) => {
+                for resource in &req.resource_spans {
+                    let scope = resource_scope(resource.resource.as_ref())?;
+                    for span in resource.scope_spans.iter().flat_map(|group| &group.spans) {
+                        push(&scope, &span.attributes)?;
+                        for event in &span.events {
+                            push(&scope, &event.attributes)?;
+                        }
+                    }
+                }
+            }
+            Self::Metrics(req) => {
+                for resource in &req.resource_metrics {
+                    let scope = resource_scope(resource.resource.as_ref())?;
+                    for metric in resource
+                        .scope_metrics
+                        .iter()
+                        .flat_map(|group| &group.metrics)
+                    {
+                        macro_rules! points {
+                            ($data:expr) => {
+                                for point in &$data.data_points {
+                                    push(&scope, &point.attributes)?;
+                                }
+                            };
+                        }
+                        match &metric.data {
+                            Some(metric::Data::Gauge(data)) => points!(data),
+                            Some(metric::Data::Sum(data)) => points!(data),
+                            Some(metric::Data::Histogram(data)) => points!(data),
+                            Some(metric::Data::ExponentialHistogram(data)) => points!(data),
+                            Some(metric::Data::Summary(data)) => points!(data),
+                            None => {
+                                return Err(OtlpDecodeError::new("Missing browser metric data"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(records)
     }
 
     pub fn verify_authorization(
@@ -91,8 +145,42 @@ impl OtlpExportRequest {
                 "Resource scope is outside the persisted authorization envelope",
             ));
         }
+        if let Some(ReportedSource::BrowserReported { records }) = envelope.source()
+            && self.browser_record_targets()? != *records
+        {
+            return Err(OtlpDecodeError::new(
+                "Browser record targets differ from the receiver's authorization",
+            ));
+        }
         Ok(())
     }
+}
+
+fn string_field<'a>(attrs: &'a [KeyValue], key: &str) -> Result<&'a str, OtlpDecodeError> {
+    let mut matching = attrs.iter().filter(|field| field.key == key);
+    match (
+        matching
+            .next()
+            .and_then(|field| field.value.as_ref()?.value.as_ref()),
+        matching.next(),
+    ) {
+        (Some(any_value::Value::StringValue(value)), None) => Ok(value),
+        _ => Err(OtlpDecodeError::new(format!(
+            "{key} must be a unique string"
+        ))),
+    }
+}
+
+fn resource_scope(resource: Option<&Resource>) -> Result<ResourceScope, OtlpDecodeError> {
+    let attrs = &resource
+        .ok_or_else(|| OtlpDecodeError::new("Resource scope is required"))?
+        .attributes;
+    ResourceScope::new(
+        string_field(attrs, "flaggo.tenant")?.into(),
+        string_field(attrs, "flaggo.application")?.into(),
+        string_field(attrs, "flaggo.environment")?.into(),
+    )
+    .map_err(|_| OtlpDecodeError::new("Resource scope is invalid"))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

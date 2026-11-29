@@ -525,6 +525,7 @@ fn evidence_scope(contract: &AnalysisContract) -> Result<EvidenceQueryScope, Ana
         });
     }
     Ok(EvidenceQueryScope {
+        contract_name: contract.name.clone(),
         authority,
         contract_digest: contract.contract_digest.clone(),
         sources,
@@ -1667,6 +1668,7 @@ print(json.dumps({"venv": sys.prefix != sys.base_prefix,
                     observations: vec![EvidenceObservationWrite {
                         candidate_ordinal: 0,
                         observation: EvidenceObservation {
+                            origin: flaggo_evidence_store::ObservationOrigin::LegacyUnknown,
                             observation_id: sha256_digest(b"late-observation"),
                             logical_source_id: sha256_digest(b"late-source"),
                             content_digest: sha256_digest(b"{}"),

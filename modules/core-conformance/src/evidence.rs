@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const FIXTURE_REVISION: &str = "flaggo.evidence-conformance/v3";
+/// Shared wire payload, receiver-owned envelope, and ordered binding mutations.
+pub const BROWSER_RECORD_BINDINGS_V1: &[u8] =
+    include_bytes!("../../../contracts/fixtures/browser-record-bindings-v1.json");
 
 #[async_trait]
 pub trait InboxFixture {
@@ -109,6 +112,7 @@ pub fn scope() -> EvidenceQueryScope {
         authority: AuthorityScope::new("local".into(), "conformance".into(), "test".into())
             .unwrap(),
         contract_digest: digest(b"contract"),
+        contract_name: "sample".into(),
         sources: vec![EvidenceSourceSelector {
             signal: EvidenceSignal::Log,
             instrumentation_scope: "conformance".into(),
@@ -122,6 +126,7 @@ pub fn scope() -> EvidenceQueryScope {
 
 pub fn observation(key: &str, payload: &[u8]) -> EvidenceObservation {
     EvidenceObservation {
+        origin: ObservationOrigin::LegacyUnknown,
         observation_id: digest(format!("observation:{key}").as_bytes()),
         logical_source_id: digest(format!("logical:{key}").as_bytes()),
         content_digest: digest(payload),

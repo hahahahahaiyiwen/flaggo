@@ -24,6 +24,7 @@ pub struct EvidenceSourceSelector {
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceQueryScope {
     pub authority: AuthorityScope,
+    pub contract_name: String,
     pub contract_digest: String,
     pub sources: Vec<EvidenceSourceSelector>,
 }

@@ -1,8 +1,8 @@
 use flaggo_evidence_store::{
     AuthorityScope, EvidenceDiagnostic, EvidenceMaterializationCommit, EvidenceObservation,
-    EvidenceObservationWrite, ForwardMaterializationKey, MaterializerVersions,
+    EvidenceObservationWrite, ForwardMaterializationKey, MaterializerVersions, ObservationOrigin,
 };
-use flaggo_raw_otlp_inbox::RawOtlpInboxBatch;
+use flaggo_raw_otlp_inbox::{RawOtlpInboxBatch, ReportedSource};
 use opentelemetry_proto::tonic::common::v1::{KeyValue, any_value};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -14,7 +14,7 @@ use crate::{
     decode_batch,
 };
 
-pub(crate) fn project_batch(
+pub fn project_batch(
     batch: &RawOtlpInboxBatch,
     catalog: &CompiledContractCatalog,
     versions: &MaterializerVersions,
@@ -51,11 +51,26 @@ pub(crate) fn project_batch(
             }
         };
 
+        let (origin, binding) = match batch.authorization.as_ref().and_then(|env| env.source()) {
+            Some(ReportedSource::BrowserReported { records }) => {
+                // decode_batch checked the entire binding vector before emitting candidates.
+                let binding = &records[candidate.ordinal as usize];
+                (
+                    ObservationOrigin::BrowserReported {
+                        contract_name: binding.resource.name.clone(),
+                    },
+                    Some(binding),
+                )
+            }
+            Some(ReportedSource::BackendReported) => (ObservationOrigin::BackendReported, None),
+            None => (ObservationOrigin::LegacyUnknown, None),
+        };
         match evaluate_builtin(&candidate) {
             BuiltInEvaluation::Valid(decision) => {
                 observations.push(create_observation(
                     candidate,
                     authority,
+                    origin,
                     Some("decision.received".to_owned()),
                     Some(decision.decision_id),
                     Some(decision.contract_digest),
@@ -84,7 +99,13 @@ pub(crate) fn project_batch(
             continue;
         }
         observations.push(create_observation(
-            candidate, authority, None, None, None, versions,
+            candidate,
+            authority,
+            origin,
+            None,
+            None,
+            binding.map(|b| b.contract_digest.clone()),
+            versions,
         ));
     }
 
@@ -101,6 +122,7 @@ pub(crate) fn project_batch(
 fn create_observation(
     candidate: Candidate,
     authority: AuthorityScope,
+    origin: ObservationOrigin,
     protocol_kind: Option<String>,
     decision_id: Option<String>,
     contract_digest: Option<String>,
@@ -128,6 +150,24 @@ fn create_observation(
             &identity_json,
         ])
     };
+    let logical_source_id = match &origin {
+        ObservationOrigin::LegacyUnknown => logical_source_id,
+        ObservationOrigin::BackendReported => hash_parts(&[
+            b"flaggo-classified-logical-source-v1",
+            origin.source_class().as_bytes(),
+            logical_source_id.as_bytes(),
+        ]),
+        ObservationOrigin::BrowserReported { contract_name } => hash_parts(&[
+            b"flaggo-classified-logical-source-v1",
+            origin.source_class().as_bytes(),
+            contract_name.as_bytes(),
+            contract_digest
+                .as_deref()
+                .expect("browser binding supplies digest")
+                .as_bytes(),
+            logical_source_id.as_bytes(),
+        ]),
+    };
     let observation_id = hash_parts(&[
         b"flaggo-observation-v4",
         logical_source_id.as_bytes(),
@@ -137,6 +177,7 @@ fn create_observation(
     EvidenceObservationWrite {
         candidate_ordinal: candidate.ordinal,
         observation: EvidenceObservation {
+            origin,
             observation_id,
             logical_source_id,
             content_digest,
@@ -237,12 +278,21 @@ mod tests {
         let first = create_observation(
             candidate(),
             authority.clone(),
+            super::ObservationOrigin::LegacyUnknown,
             None,
             None,
             None,
             &versions("1"),
         );
-        let second = create_observation(candidate(), authority, None, None, None, &versions("2"));
+        let second = create_observation(
+            candidate(),
+            authority,
+            super::ObservationOrigin::LegacyUnknown,
+            None,
+            None,
+            None,
+            &versions("2"),
+        );
 
         assert_eq!(
             first.observation.observation_id,
@@ -278,6 +328,50 @@ mod tests {
             payload: json!({ "body": "same" }),
             identity: json!({ "id": "same" }),
             identity_is_content_derived: false,
+        }
+    }
+
+    #[test]
+    fn classified_identities_are_disjoint_before_lookup_for_both_log_identity_modes() {
+        use super::ObservationOrigin::*;
+        for content_derived in [true, false] {
+            let project = |origin, digest, version| {
+                let mut record = candidate();
+                record.identity_is_content_derived = content_derived;
+                create_observation(
+                    record,
+                    AuthorityScope::new("local".into(), "app".into(), "test".into()).unwrap(),
+                    origin,
+                    None,
+                    None,
+                    digest,
+                    &versions(version),
+                )
+                .observation
+            };
+            let browser = |name: &str, digit: char, version| {
+                project(
+                    BrowserReported {
+                        contract_name: name.into(),
+                    },
+                    Some(format!("sha256:{}", digit.to_string().repeat(64))),
+                    version,
+                )
+            };
+            let first = browser("alpha", 'a', "1");
+            let retry = browser("alpha", 'a', "2");
+            assert_eq!(first.logical_source_id, retry.logical_source_id);
+            assert_eq!(first.observation_id, retry.observation_id);
+            for other in [
+                browser("alpha", 'b', "1"),
+                browser("beta", 'a', "1"),
+                project(BackendReported, None, "1"),
+                project(LegacyUnknown, None, "1"),
+            ] {
+                assert_eq!(first.content_digest, other.content_digest);
+                assert_ne!(first.logical_source_id, other.logical_source_id);
+                assert_ne!(first.observation_id, other.observation_id);
+            }
         }
     }
 

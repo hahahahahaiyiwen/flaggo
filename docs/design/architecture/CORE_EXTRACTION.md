@@ -205,7 +205,7 @@ explicit versioned profile selection, canonical cells, saved scope/read/limit
 metadata and Python/deterministic consumers. Ingestion now commits the unchanged
 payload with `flaggo.otlp.authorization/v1` producer/scope metadata only after
 every Resource has been authorized. Replay rechecks that envelope. Portable
-projection fencing uses `flaggo.evidence.projection/v2`: durable monotonic claim
+projection fencing (retained in `flaggo.evidence.projection/v3`) uses durable monotonic claim
 replacement and expected-checkpoint comparison are checked in the same
 transaction as every projection. Catalog updates check the same claim.
 Starting a local materializer explicitly replaces ownership; a stale worker
@@ -307,14 +307,14 @@ abandoned. New workspaces use the `flaggo.workspace/v2` full-resource hash domai
 | Product revision | The Git commit containing this record; consumer runs additionally record their exact immutable source SHA in `result.json` |
 | Public HTTP and SDK | Management/runtime **v4**, explicit full scope; deployment schema v3 retains manifest v2 and requires runtime configuration v2 |
 | Expression/canonical identity | `flaggo.cel/v1`; unchanged contract/executable digest algorithms and fixtures |
-| SQLite schemas | Contract **4**, executable **6**, evidence **5**, raw inbox **2**; explicit authority/inbox/evidence migrations, no reset |
+| SQLite schemas | Contract **4**, executable **6**, evidence **6**, raw inbox **2**; explicit authority/inbox/evidence migrations, no reset |
 | Authority capability | `flaggo.authority/v3`: full-scope atomic ready publication/fenced current admission, scoped catalog/pagination and activation/read contracts |
 | Shared authority policy | `flaggo.authority.policy/v1`: SQLx-free transition plans and persisted-artifact validation; `flaggo.authority-policy-conformance/v1` corpus and adapter parity |
-| Security capability | `flaggo.security.resource/v1`, independently injected policy; `flaggo.otlp.authorization/v1` retained producer/scope envelope |
+| Security capability | `flaggo.security.resource/v1`, independently injected policy; retained OTLP authorization v1 (unclassified) or v2 (trusted source and exact browser record bindings) |
 | OTLP profile | `flaggo.otlp-http` **2.0.0**; standard OTLP payloads/endpoints, whole-batch authorization, explicitly local numeric defaults |
 | Reusable fixture revision | `flaggo.authority-conformance/v3` (C07 namespace and C03-C05), `flaggo.admission-conformance/v1` (C04/C10 ownership/recovery), `flaggo.evidence-conformance/v3` (local C08/C09/C11 plus projection fencing outcomes) |
 | Canonical/runtime corpus | `flaggo.canonical-conformance/v1`, `flaggo.runtime-conformance/v1`; shared canonical/evaluator cases and injectable exact-reader/cache/failure scenarios |
-| Projection capability | `flaggo.evidence.projection/v2`, explicit ordered claim replacement, atomic epoch/checkpoint preconditions; materializer revision 3 |
+| Projection capability | `flaggo.evidence.projection/v3`, explicit ordered claim replacement, atomic epoch/checkpoint preconditions, [receiver-attested source isolation](../../../modules/evidence-store/README.md#receiver-attested-evidence) |
 | Evidence query | Explicit `flaggo.evidence.sqlite/v1` selection and `flaggo.evidence.query-result/v1` saved artifacts; provider SQL semantics are labelled, not arbitrary-SQL portable |
 | Canonical evidence cells | `flaggo.evidence.value/v1` integrated into typed rows, Python/agent guidance and deterministic consumers |
 | Workspace/execution | `flaggo.workspace/v2`, `flaggo.execution/v1`, `flaggo.workspace-conformance/v1`; local fenced publication, durable execution reconciliation and explicit trusted-local Python profile |
