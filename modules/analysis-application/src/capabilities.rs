@@ -882,6 +882,8 @@ mod tests {
             .await
             .unwrap();
         let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["resultFormat"], "flaggo.evidence.query-result/v2");
+        assert_eq!(saved["scope"]["contractName"], "checkout.delay");
         assert_eq!(
             saved["rows"][0]["count"],
             json!({"kind":"int64","value":"3"})

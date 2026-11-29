@@ -427,6 +427,15 @@ pub enum InboxCapacityResource {
 
 #[derive(Debug, Error)]
 pub enum RawOtlpInboxError {
+    /// Atomic append authorization failed; do not disclose the target.
+    #[error("append target is hidden")]
+    AuthorizationHidden,
+    #[error("append admission is temporarily limited")]
+    AdmissionLimited {
+        retry_after_seconds: std::num::NonZeroU32,
+    },
+    #[error("batch exceeds the permanent per-request admission limit")]
+    PayloadTooLarge,
     #[error(transparent)]
     InvalidAuthorization(#[from] InvalidAuthorization),
     #[error(

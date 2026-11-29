@@ -5,8 +5,10 @@
   "totalCases": 27,
   "requiredScenarioCount": 15,
   "capabilityCorpora": [
+    "fixtures/browser-record-bindings-v1.json",
     "fixtures/evidence-value-v1.json",
     "fixtures/evidence-query-result-v1.json",
+    "fixtures/evidence-query-result-v2.json",
     "fixtures/evidence-query-sqlite-v1.json"
   ],
   "coveredScenarios": [

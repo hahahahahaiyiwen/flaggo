@@ -1,4 +1,4 @@
-"""Strict decoder for flaggo.evidence.query-result/v1 saved artifacts."""
+"""Decode canonical cells from v1 and v2 saved evidence results."""
 
 import json
 import re
@@ -6,7 +6,7 @@ import struct
 from decimal import Decimal
 from pathlib import Path
 
-RESULT_FORMAT = "flaggo.evidence.query-result/v1"
+RESULT_FORMAT = "flaggo.evidence.query-result/v2"
 VALUE_FORMAT = "flaggo.evidence.value/v1"
 
 
@@ -49,7 +49,7 @@ def load_rows(path):
     """Decode saved rows, retaining large integers and exact binary64 values."""
     with Path(path).open(encoding="utf-8") as stream:
         result = json.load(stream, parse_constant=_invalid_constant)
-    if result.get("resultFormat") != RESULT_FORMAT or result.get("valueFormat") != VALUE_FORMAT:
+    if result.get("resultFormat") not in ("flaggo.evidence.query-result/v1", RESULT_FORMAT) or result.get("valueFormat") != VALUE_FORMAT:
         raise ValueError("Unsupported evidence result/value format; legacy files are not reinterpreted")
     rows = result.get("rows")
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):

@@ -47,6 +47,24 @@ reject atomically without persisting the batch. Dependency `Unavailable`
 remains 503, not quota exhaustion. The original payload-byte `CapacityExceeded`
 variant and its existing wire response remain unchanged.
 
+An adapter performing final authorization/admission inside atomic append can
+return `AuthorizationHidden` (404/code 5), `AdmissionLimited { retry_after_seconds }`
+(429/code 8, exact positive delay), or `PayloadTooLarge` (413/code 8, no retry).
+No rejected append may persist a batch. Policies and budgets belong to the
+adapter; these outcomes do not replace the receiver's Resource authorization.
+
+`OtlpReceiverConfig::with_ingress_limits(maximum_wire_bytes, request_timeout,
+maximum_concurrent_requests)` opts into three listener-local bounds. After
+authentication, an export takes one non-queued permit through append; saturation
+returns 429/code 8 without polling the body. Raw bytes are counted as streamed,
+including gzip framing; the existing decompressed ceiling is independent.
+The total deadline spans authentication through durable acknowledgement, returning
+504/code 4 with a timeout failure when exceeded. An append in progress may
+already have committed: a timeout is not proof of rollback, and a retry is a
+new attempt. Health routes do not compete for permits. Unconfigured routers
+retain their original behavior. Adding inbox error variants requires downstream
+exhaustive matches to handle them; no existing variant changes meaning.
+
 The public seam does not implement a distributed ledger or certify cancellation
 safety of a private adapter. Empty batches still consume rows/metadata:
 **payload-byte limits alone are insufficient**. Hosted enablement requires

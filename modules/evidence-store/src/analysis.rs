@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AuthorityScope, EvidenceSignal, EvidenceStoreError, EvidenceValue};
 
-pub const EVIDENCE_RESULT_FORMAT: &str = "flaggo.evidence.query-result/v1";
+pub const EVIDENCE_RESULT_FORMAT: &str = "flaggo.evidence.query-result/v2";
 pub const EVIDENCE_VALUE_FORMAT: &str = "flaggo.evidence.value/v1";
 pub const PYTHON_EVIDENCE_DECODER: &str = include_str!("../python/flaggo_evidence.py");
 

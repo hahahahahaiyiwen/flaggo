@@ -9,6 +9,13 @@ from flaggo_evidence import RESULT_FORMAT, VALUE_FORMAT, decode_cell, load_rows
 
 
 class EvidenceDecoderTests(unittest.TestCase):
+    def test_reads_historical_and_exact_scope_results(self):
+        fixtures = Path(__file__).resolve().parents[3] / "contracts/fixtures"
+        for version in (1, 2):
+            with self.subTest(version=version):
+                self.assertEqual(load_rows(fixtures / f"evidence-query-result-v{version}.json"),
+                                 [{"value": 9007199254740993}])
+
     def test_shared_cells_preserve_precision_and_reject_invalid_values(self):
         root = Path(__file__).resolve().parents[3]
         corpus = json.loads((root / "contracts/fixtures/evidence-value-v1.json").read_text())

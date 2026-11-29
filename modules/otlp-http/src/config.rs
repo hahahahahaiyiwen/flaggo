@@ -1,9 +1,19 @@
+use std::time::Duration;
+
 pub const DEFAULT_MAXIMUM_DECOMPRESSED_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OtlpReceiverConfig {
     maximum_decompressed_request_bytes: usize,
     pub(crate) expose_inbox_health: bool,
+    pub(crate) ingress: Option<IngressLimits>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct IngressLimits {
+    pub maximum_wire_bytes: usize,
+    pub request_timeout: Duration,
+    pub maximum_concurrent_requests: usize,
 }
 
 impl OtlpReceiverConfig {
@@ -19,7 +29,29 @@ impl OtlpReceiverConfig {
         Ok(Self {
             maximum_decompressed_request_bytes,
             expose_inbox_health: false,
+            ingress: None,
         })
+    }
+
+    /// Bound wire bytes, total request time (including append), and authenticated concurrency.
+    pub fn with_ingress_limits(
+        mut self,
+        maximum_wire_bytes: usize,
+        request_timeout: Duration,
+        maximum_concurrent_requests: usize,
+    ) -> Result<Self, String> {
+        if maximum_wire_bytes == 0
+            || request_timeout.is_zero()
+            || !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&maximum_concurrent_requests)
+        {
+            return Err("wire bytes and request timeout must be positive; concurrency must fit a positive semaphore permit count".into());
+        }
+        self.ingress = Some(IngressLimits {
+            maximum_wire_bytes,
+            request_timeout,
+            maximum_concurrent_requests,
+        });
+        Ok(self)
     }
 
     /// Opt in only at a trusted-local listener; public health must not reveal inventory.
@@ -40,6 +72,7 @@ impl Default for OtlpReceiverConfig {
         Self {
             maximum_decompressed_request_bytes: DEFAULT_MAXIMUM_DECOMPRESSED_REQUEST_BYTES,
             expose_inbox_health: false,
+            ingress: None,
         }
     }
 }

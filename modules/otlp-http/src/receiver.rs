@@ -18,7 +18,7 @@ use flaggo_raw_otlp_inbox::{
     OtlpTransportCompression, OtlpWireEncoding, RawOtlpInboxError,
 };
 use flaggo_service_hosting::{Access, Operation, RequestAdmission, SecurityError};
-use futures_util::TryStreamExt;
+use futures_util::StreamExt;
 use mime::Mime;
 use opentelemetry::global;
 use opentelemetry_http::HeaderExtractor;
@@ -75,18 +75,51 @@ async fn ingest(signal: OtlpSignal, state: AppState, headers: HeaderMap, body: B
             "OTLP request trace parent was not attached"
         );
     }
-    ingest_with_span(signal, state, headers, body)
-        .instrument(span)
+    async {
+        let Some(limits) = state.receiver.ingress else {
+            return ingest_with_span(signal, state, &headers, body).await;
+        };
+        match tokio::time::timeout(
+            limits.request_timeout,
+            ingest_with_span(signal, state.clone(), &headers, body),
+        )
         .await
+        {
+            Ok(response) => response,
+            Err(_) => {
+                let encoding =
+                    request_wire_encoding(&headers).unwrap_or(OtlpWireEncoding::ProtobufJson);
+                let compression = request_compression(&headers, encoding)
+                    .map_or("unknown", |value| value.as_str());
+                reject_request(
+                    &state,
+                    signal,
+                    encoding.as_str(),
+                    compression,
+                    "failure",
+                    "timeout",
+                    None,
+                    OtlpHttpError::new(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        4,
+                        "OTLP request deadline exceeded; append was not acknowledged.",
+                        encoding,
+                    ),
+                )
+            }
+        }
+    }
+    .instrument(span)
+    .await
 }
 
 async fn ingest_with_span(
     signal: OtlpSignal,
     state: AppState,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     body: Body,
 ) -> Response {
-    let principal = match state.security.authenticate(&headers).await {
+    let principal = match state.security.authenticate(headers).await {
         Ok(principal) => principal,
         Err(error) => {
             return reject_request(
@@ -99,12 +132,12 @@ async fn ingest_with_span(
                 None,
                 security_error(
                     error,
-                    request_wire_encoding(&headers).unwrap_or(OtlpWireEncoding::ProtobufJson),
+                    request_wire_encoding(headers).unwrap_or(OtlpWireEncoding::ProtobufJson),
                 ),
             );
         }
     };
-    let wire_encoding = match request_wire_encoding(&headers) {
+    let wire_encoding = match request_wire_encoding(headers) {
         Ok(value) => value,
         Err(error) => {
             return reject_request(
@@ -120,7 +153,7 @@ async fn ingest_with_span(
         }
     };
     Span::current().record("flaggo.otlp.encoding", wire_encoding.as_str());
-    let transport_compression = match request_compression(&headers, wire_encoding) {
+    let transport_compression = match request_compression(headers, wire_encoding) {
         Ok(value) => value,
         Err(error) => {
             return reject_request(
@@ -136,13 +169,50 @@ async fn ingest_with_span(
         }
     };
     Span::current().record("flaggo.otlp.compression", transport_compression.as_str());
-    let payload = match read_decompressed_body(
+    let reject_body = |status, code, message, outcome, category| {
+        reject_request(
+            &state,
+            signal,
+            wire_encoding.as_str(),
+            transport_compression.as_str(),
+            outcome,
+            category,
+            None,
+            OtlpHttpError::new(status, code, message, wire_encoding),
+        )
+    };
+    let _permit = match &state.permits {
+        Some(permits) => match permits.try_acquire() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                return reject_body(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    RESOURCE_EXHAUSTED,
+                    "OTLP receiver concurrency limit reached.",
+                    "capacity_exhausted",
+                    "capacity",
+                );
+            }
+        },
+        None => None,
+    };
+    let ingress = state.receiver.ingress;
+    let read = read_decompressed_body(
         body,
         transport_compression,
         state.receiver.maximum_decompressed_request_bytes(),
-    )
-    .await
-    {
+        ingress.map(|limits| limits.maximum_wire_bytes),
+    );
+    let payload = match read.await {
+        Err(BodyReadError::WireTooLarge) => {
+            return reject_body(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                RESOURCE_EXHAUSTED,
+                "OTLP request body exceeds the configured wire-size limit.",
+                "invalid",
+                "validation",
+            );
+        }
         Ok(value) => value,
         Err(BodyReadError::TooLarge) => {
             return reject_request(
@@ -344,6 +414,54 @@ async fn ingest_with_span(
             );
             success_response(wire_encoding)
         }
+        Err(RawOtlpInboxError::AuthorizationHidden) => reject_request(
+            &state,
+            signal,
+            wire_encoding.as_str(),
+            transport_compression.as_str(),
+            "denied",
+            "authorization",
+            Some(payload_size),
+            OtlpHttpError::new(
+                StatusCode::NOT_FOUND,
+                5,
+                "Resource not found.",
+                wire_encoding,
+            ),
+        ),
+        Err(RawOtlpInboxError::AdmissionLimited {
+            retry_after_seconds,
+        }) => reject_request(
+            &state,
+            signal,
+            wire_encoding.as_str(),
+            transport_compression.as_str(),
+            "capacity_exhausted",
+            "capacity",
+            Some(payload_size),
+            OtlpHttpError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                RESOURCE_EXHAUSTED,
+                "The authorized request quota is exhausted.",
+                wire_encoding,
+            )
+            .retry_after_seconds(retry_after_seconds),
+        ),
+        Err(RawOtlpInboxError::PayloadTooLarge) => reject_request(
+            &state,
+            signal,
+            wire_encoding.as_str(),
+            transport_compression.as_str(),
+            "invalid",
+            "validation",
+            Some(payload_size),
+            OtlpHttpError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                RESOURCE_EXHAUSTED,
+                "OTLP batch exceeds the per-request admission limit.",
+                wire_encoding,
+            ),
+        ),
         Err(RawOtlpInboxError::CapacityExceeded { .. }) => reject_request(
             &state,
             signal,
@@ -487,10 +605,17 @@ async fn read_decompressed_body(
     body: Body,
     compression: OtlpTransportCompression,
     maximum_bytes: usize,
+    mut wire_remaining: Option<usize>,
 ) -> Result<Vec<u8>, BodyReadError> {
-    let stream = body
-        .into_data_stream()
-        .map_err(|error| io::Error::other(error.to_string()));
+    let stream = body.into_data_stream().map(move |item| {
+        let chunk = item.map_err(io::Error::other)?;
+        if let Some(remaining) = &mut wire_remaining {
+            *remaining = remaining
+                .checked_sub(chunk.len())
+                .ok_or(io::ErrorKind::FileTooLarge)?;
+        }
+        Ok::<_, io::Error>(chunk)
+    });
     let reader = StreamReader::new(stream);
     match compression {
         OtlpTransportCompression::Identity => read_limited(reader, maximum_bytes).await,
@@ -510,10 +635,13 @@ async fn read_limited(
         u64::try_from(maximum_bytes).expect("configured request limit must fit u64") + 1;
     let mut reader = reader.take(read_limit);
     let mut payload = Vec::with_capacity(maximum_bytes.min(64 * 1024));
-    reader
-        .read_to_end(&mut payload)
-        .await
-        .map_err(|_| BodyReadError::Invalid)?;
+    reader.read_to_end(&mut payload).await.map_err(|error| {
+        if error.kind() == io::ErrorKind::FileTooLarge {
+            BodyReadError::WireTooLarge
+        } else {
+            BodyReadError::Invalid
+        }
+    })?;
     if payload.len() > maximum_bytes {
         return Err(BodyReadError::TooLarge);
     }
@@ -658,6 +786,7 @@ struct RpcStatus {
 }
 
 enum BodyReadError {
+    WireTooLarge,
     TooLarge,
     Invalid,
 }
@@ -710,6 +839,9 @@ mod tests {
     #[derive(Clone, Copy)]
     enum AppendBehavior {
         Success,
+        Hidden,
+        Limited,
+        TooLarge,
         Capacity,
         ResourceCapacity(InboxCapacityResource),
         Unavailable,
@@ -764,6 +896,13 @@ mod tests {
                 self.release_append.notified().await;
             }
             match self.append_behavior {
+                AppendBehavior::Hidden => return Err(RawOtlpInboxError::AuthorizationHidden),
+                AppendBehavior::Limited => {
+                    return Err(RawOtlpInboxError::AdmissionLimited {
+                        retry_after_seconds: std::num::NonZeroU32::new(23).unwrap(),
+                    });
+                }
+                AppendBehavior::TooLarge => return Err(RawOtlpInboxError::PayloadTooLarge),
                 AppendBehavior::Capacity => {
                     return Err(RawOtlpInboxError::CapacityExceeded {
                         retained_payload_bytes: 10,
@@ -1347,9 +1486,174 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn atomic_admission_errors_preserve_native_encoding_and_only_temporary_retry() {
+        for encoding in [OtlpWireEncoding::Protobuf, OtlpWireEncoding::ProtobufJson] {
+            for (behavior, status, code, retry) in [
+                (AppendBehavior::Hidden, StatusCode::NOT_FOUND, 5, None),
+                (
+                    AppendBehavior::Limited,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    8,
+                    Some("23"),
+                ),
+                (
+                    AppendBehavior::TooLarge,
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    8,
+                    None,
+                ),
+            ] {
+                let inbox = TestInbox::new(behavior);
+                let response = send(
+                    inbox.clone(),
+                    OtlpReceiverConfig::default(),
+                    "/v1/logs",
+                    Some(encoding.media_type()),
+                    None,
+                    admission_payload("/v1/logs", encoding),
+                )
+                .await;
+                assert_eq!(
+                    response
+                        .headers()
+                        .get(RETRY_AFTER)
+                        .map(|h| h.to_str().unwrap()),
+                    retry
+                );
+                assert_otlp_status(response, status, code, encoding).await;
+                assert!(inbox.batches().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_ingress_counts_wire_chunks_and_expires_stalled_reads() {
+        use axum::body::Bytes;
+        let inbox = TestInbox::new(AppendBehavior::Success);
+        let bytes = gzip(b"{}");
+        let config = OtlpReceiverConfig::default()
+            .with_ingress_limits(bytes.len(), std::time::Duration::from_secs(2), 1)
+            .unwrap();
+        let app = test_router(inbox.clone(), config);
+        for extra in [false, true] {
+            let mut chunks = vec![
+                Bytes::copy_from_slice(&bytes[..1]),
+                Bytes::copy_from_slice(&bytes[1..]),
+            ];
+            if extra {
+                chunks.push(Bytes::from_static(b"x"));
+            }
+            let mut req = request("/v1/logs", Some("application/json"), Some("gzip"), vec![]);
+            *req.body_mut() = Body::from_stream(futures_util::stream::iter(
+                chunks.into_iter().map(Ok::<_, io::Error>),
+            ));
+            let response = app.clone().oneshot(req).await.unwrap();
+            if extra {
+                assert_otlp_status(
+                    response,
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    8,
+                    OtlpWireEncoding::ProtobufJson,
+                )
+                .await;
+            } else {
+                assert_success(response, OtlpWireEncoding::ProtobufJson).await;
+            }
+        }
+        let config = OtlpReceiverConfig::default()
+            .with_ingress_limits(1, std::time::Duration::from_millis(20), 1)
+            .unwrap();
+        let app = test_router(inbox.clone(), config);
+        let mut req = request("/v1/traces", Some("application/x-protobuf"), None, vec![]);
+        *req.body_mut() =
+            Body::from_stream(futures_util::stream::pending::<Result<Bytes, io::Error>>());
+        assert_otlp_status(
+            app.clone().oneshot(req).await.unwrap(),
+            StatusCode::GATEWAY_TIMEOUT,
+            4,
+            OtlpWireEncoding::Protobuf,
+        )
+        .await;
+        assert_success(
+            app.oneshot(request(
+                "/v1/traces",
+                Some("application/x-protobuf"),
+                None,
+                vec![],
+            ))
+            .await
+            .unwrap(),
+            OtlpWireEncoding::Protobuf,
+        )
+        .await;
+        assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn authentication_precedes_body_poll_and_wire_rejection() {
+        let inbox = TestInbox::new(AppendBehavior::Success);
+        let config = OtlpReceiverConfig::default()
+            .with_ingress_limits(1, std::time::Duration::from_secs(2), 1)
+            .unwrap();
+        let app = crate::router_with_private_health(
+            inbox.clone(),
+            config,
+            Arc::new(ScopeSecurity(super::Access::Allowed)),
+        );
+        let req = Request::post("/v1/logs")
+            .header(CONTENT_TYPE, "application/x-protobuf")
+            .header("content-length", "1024")
+            .body(Body::from_stream(futures_util::stream::poll_fn(
+                |_| -> std::task::Poll<Option<Result<axum::body::Bytes, io::Error>>> {
+                    panic!("unauthenticated body was polled")
+                },
+            )))
+            .unwrap();
+        assert_otlp_status(
+            app.oneshot(req).await.unwrap(),
+            StatusCode::UNAUTHORIZED,
+            16,
+            OtlpWireEncoding::Protobuf,
+        )
+        .await;
+        assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn deadline_includes_durable_append_without_acknowledging() {
+        let inbox = TestInbox::blocking();
+        let config = OtlpReceiverConfig::default()
+            .with_ingress_limits(64, std::time::Duration::from_millis(50), 1)
+            .unwrap();
+        let response = send(
+            inbox.clone(),
+            config,
+            "/v1/logs",
+            Some("application/json"),
+            None,
+            b"{}".to_vec(),
+        )
+        .await;
+        assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 1);
+        assert_otlp_status(
+            response,
+            StatusCode::GATEWAY_TIMEOUT,
+            4,
+            OtlpWireEncoding::ProtobufJson,
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn does_not_acknowledge_before_inbox_append_completes() {
         let inbox = TestInbox::blocking();
-        let app = test_router(inbox.clone(), OtlpReceiverConfig::default());
+        let app = test_router(
+            inbox.clone(),
+            OtlpReceiverConfig::default()
+                .with_ingress_limits(64, std::time::Duration::from_secs(1), 1)
+                .unwrap(),
+        );
+        let concurrent = app.clone();
         let request = request(
             "/v1/logs",
             Some("application/json"),
@@ -1360,6 +1664,21 @@ mod tests {
             tokio::spawn(async move { app.oneshot(request).await.expect("receiver response") });
 
         inbox.append_started.notified().await;
+        let overflow = Request::post("/v1/logs")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from_stream(futures_util::stream::poll_fn(
+                |_| -> std::task::Poll<Option<Result<axum::body::Bytes, io::Error>>> {
+                    panic!("saturated receiver must not poll the body")
+                },
+            )))
+            .unwrap();
+        assert_otlp_status(
+            concurrent.oneshot(overflow).await.unwrap(),
+            StatusCode::TOO_MANY_REQUESTS,
+            8,
+            OtlpWireEncoding::ProtobufJson,
+        )
+        .await;
         tokio::task::yield_now().await;
         assert!(!response_task.is_finished());
         inbox.release_append.notify_one();

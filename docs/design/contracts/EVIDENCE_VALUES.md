@@ -45,18 +45,22 @@ is provided. Binary cells are not supported by this revision.
 ## Query profile and saved artifacts
 
 The local adapter advertises `flaggo.evidence.sqlite/v1`, the result format
-`flaggo.evidence.query-result/v1` and this scalar format. Requests must select
+`flaggo.evidence.query-result/v2` and this scalar format. Requests must select
 the advertised profile explicitly. Unsupported profiles fail; Async Analysis
 also rejects incompatible result/value formats and mismatched response profiles.
 There is no arbitrary-SQL translation or legacy fallback.
 
-[`evidence-query-result-v1.schema.json`](../../../contracts/schemas/evidence-query-result-v1.schema.json)
+[`evidence-query-result-v2.schema.json`](../../../contracts/schemas/evidence-query-result-v2.schema.json)
 defines saved results: query identity, normalized SQL, explicit authorized
 authority/source/exact-contract scope, configured bounds, start/completion times,
 live-read consistency, ordered column metadata, cells and truncation. Returned
 metadata and the persisted query-history entry carry the SHA-256 digest of the
 exact saved bytes. The file does not recursively contain its own digest.
 Failed-query history records the same profile/scope/limits and failure.
+
+V2 requires `scope.contractName` alongside the digest. Historical v1 results
+remain readable with their original schema; readers do not infer a contract
+name or reclassify their evidence. Both versions use the same v1 scalar cells.
 
 `providerType` is diagnostic provider metadata. `kind` is canonical, and
 `variant` plus unknown (`null`) nullability remain representable for empty

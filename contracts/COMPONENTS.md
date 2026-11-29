@@ -125,8 +125,8 @@ and [identity/conflict cases](../modules/core-conformance/src/evidence_policy.rs
 The coordinator discovers current learning contracts and queries **materialized**
 evidence with trusted scope, contract and declared-source constraints. Queries are
 live scoped reads, not a cycle-wide snapshot; saved datasets and the sealed manifest
-record what the analysis actually used. See the [query result schema](schemas/evidence-query-result-v1.schema.json)
-and [fixture](fixtures/evidence-query-result-v1.json). The workspace owns run records
+record what the analysis actually used. See the [query result schema](schemas/evidence-query-result-v2.schema.json)
+and [fixture](fixtures/evidence-query-result-v2.json). The workspace owns run records
 and artifacts. A claim binds scoped resource, workspace ID, attempt ID and epoch.
 Only the live owner may mutate the cycle; recovery uses a fresh claim, not the
 previous agent's authority.

@@ -315,7 +315,7 @@ abandoned. New workspaces use the `flaggo.workspace/v2` full-resource hash domai
 | Reusable fixture revision | `flaggo.authority-conformance/v3` (C07 namespace and C03-C05), `flaggo.admission-conformance/v1` (C04/C10 ownership/recovery), `flaggo.evidence-conformance/v3` (local C08/C09/C11 plus projection fencing outcomes) |
 | Canonical/runtime corpus | `flaggo.canonical-conformance/v1`, `flaggo.runtime-conformance/v1`; shared canonical/evaluator cases and injectable exact-reader/cache/failure scenarios |
 | Projection capability | `flaggo.evidence.projection/v3`, explicit ordered claim replacement, atomic epoch/checkpoint preconditions, [receiver-attested source isolation](../../../modules/evidence-store/README.md#receiver-attested-evidence) |
-| Evidence query | Explicit `flaggo.evidence.sqlite/v1` selection and `flaggo.evidence.query-result/v1` saved artifacts; provider SQL semantics are labelled, not arbitrary-SQL portable |
+| Evidence query | Explicit `flaggo.evidence.sqlite/v1` selection and `flaggo.evidence.query-result/v2` exact-scope saved artifacts; historical v1 remains readable. Provider SQL semantics are labelled, not arbitrary-SQL portable |
 | Canonical evidence cells | `flaggo.evidence.value/v1` integrated into typed rows, Python/agent guidance and deterministic consumers |
 | Workspace/execution | `flaggo.workspace/v2`, `flaggo.execution/v1`, `flaggo.workspace-conformance/v1`; local fenced publication, durable execution reconciliation and explicit trusted-local Python profile |
 | First hosted slice | Not qualified: private identity/distributed adapters, isolation and actual multi-host scenarios remain required |

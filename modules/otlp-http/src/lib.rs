@@ -29,6 +29,7 @@ pub(crate) struct AppState {
     inbox_limits: Option<RawOtlpInboxLimits>,
     observability: OtlpIngestionObservability,
     receiver: OtlpReceiverConfig,
+    permits: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 pub fn router(
@@ -88,6 +89,11 @@ fn compose_router(
             inbox,
             inbox_limits,
             observability,
+            permits: receiver.ingress.map(|limits| {
+                Arc::new(tokio::sync::Semaphore::new(
+                    limits.maximum_concurrent_requests,
+                ))
+            }),
             receiver,
         })
 }
