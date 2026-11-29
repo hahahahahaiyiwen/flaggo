@@ -18,6 +18,13 @@ pub struct Principal {
     pub subject: String,
 }
 
+/// Credential-derived OTLP body ceilings. `None` leaves the listener's limit unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OtlpBodyLimits {
+    pub maximum_wire_bytes: Option<usize>,
+    pub maximum_decompressed_bytes: Option<usize>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     ReadContract,
@@ -62,6 +69,15 @@ pub enum SecurityError {
 #[async_trait::async_trait]
 pub trait RequestSecurity: Send + Sync {
     async fn authenticate(&self, headers: &HeaderMap) -> Result<Principal, SecurityError>;
+
+    /// Resolve identity and any stricter body limits together, before inspecting an export.
+    async fn authenticate_otlp(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(Principal, OtlpBodyLimits), SecurityError> {
+        Ok((self.authenticate(headers).await?, OtlpBodyLimits::default()))
+    }
+
     async fn authorize(
         &self,
         principal: &Principal,

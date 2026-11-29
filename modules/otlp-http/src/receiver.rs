@@ -7,7 +7,7 @@ use axum::{
     extract::State,
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER},
+        header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER},
     },
     response::Response,
     routing::post,
@@ -121,8 +121,42 @@ async fn ingest_with_span(
             )
         }
     };
-    let principal = match state.security.authenticate(headers).await {
-        Ok(principal) => principal,
+    let ingress = state.receiver.ingress;
+    let pre_auth = ingress.is_some_and(|limits| limits.before_authentication);
+    let acquire = || {
+        state
+            .permits
+            .as_ref()
+            .map(|p| p.clone().try_acquire_owned())
+            .transpose()
+    };
+    let capacity_error = |encoding| {
+        OtlpHttpError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            RESOURCE_EXHAUSTED,
+            "OTLP receiver concurrency limit reached.",
+            encoding,
+        )
+    };
+    let mut permit = None;
+    if pre_auth {
+        permit = match acquire() {
+            Ok(value) => value,
+            Err(_) => {
+                let encoding = request_wire_encoding(headers).ok();
+                return reject(
+                    encoding.map_or("unknown", |v| v.as_str()),
+                    "unknown",
+                    "capacity_exhausted",
+                    "capacity",
+                    None,
+                    capacity_error(encoding.unwrap_or(OtlpWireEncoding::ProtobufJson)),
+                );
+            }
+        };
+    }
+    let (principal, credential_limits) = match state.security.authenticate_otlp(headers).await {
+        Ok(resolved) => resolved,
         Err(error) => {
             let error = security_error(
                 error,
@@ -132,6 +166,9 @@ async fn ingest_with_span(
             return reject("unknown", "unknown", outcome, category, None, error);
         }
     };
+    if expired() {
+        return timeout();
+    }
     let wire_encoding = match request_wire_encoding(headers) {
         Ok(value) => value,
         Err(error) => {
@@ -163,28 +200,49 @@ async fn ingest_with_span(
             OtlpHttpError::new(status, code, message, wire_encoding),
         )
     };
-    let permit = match &state.permits {
-        Some(permits) => match permits.clone().try_acquire_owned() {
-            Ok(permit) => Some(permit),
+    if !pre_auth {
+        permit = match acquire() {
+            Ok(value) => value,
             Err(_) => {
-                return reject_body(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    RESOURCE_EXHAUSTED,
-                    "OTLP receiver concurrency limit reached.",
+                return reject(
+                    wire_encoding.as_str(),
+                    transport_compression.as_str(),
                     "capacity_exhausted",
                     "capacity",
+                    None,
+                    capacity_error(wire_encoding),
                 );
             }
-        },
-        None => None,
-    };
-    let ingress = state.receiver.ingress;
-    let read = read_decompressed_body(
-        body,
-        transport_compression,
-        state.receiver.maximum_decompressed_request_bytes(),
-        ingress.map(|limits| limits.maximum_wire_bytes),
-    );
+        };
+    }
+    let wire_limit = ingress
+        .map(|limits| limits.maximum_wire_bytes)
+        .into_iter()
+        .chain(credential_limits.maximum_wire_bytes)
+        .min();
+    let decompressed_limit = credential_limits
+        .maximum_decompressed_bytes
+        .unwrap_or(usize::MAX)
+        .min(state.receiver.maximum_decompressed_request_bytes());
+    // Content-Length is only an early rejection hint. Always count actual bytes as well.
+    if (pre_auth || credential_limits != Default::default())
+        && let Some(length) = headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+        && (wire_limit.is_some_and(|limit| length > limit as u64)
+            || (transport_compression == OtlpTransportCompression::Identity
+                && length > decompressed_limit as u64))
+    {
+        return reject_body(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            RESOURCE_EXHAUSTED,
+            "OTLP request body exceeds the configured size limit.",
+            "invalid",
+            "validation",
+        );
+    }
+    let read = read_decompressed_body(body, transport_compression, decompressed_limit, wire_limit);
     let payload = match read.await {
         Err(BodyReadError::WireTooLarge) => {
             return reject_body(
@@ -1650,6 +1708,164 @@ mod tests {
         assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 0);
     }
 
+    fn unpolled_body() -> Body {
+        Body::from_stream(futures_util::stream::poll_fn(
+            |_| -> std::task::Poll<Option<Result<axum::body::Bytes, io::Error>>> {
+                panic!("body must not be polled")
+            },
+        ))
+    }
+
+    #[tokio::test]
+    async fn pre_auth_permit_bounds_credential_resolution_without_polling_body() {
+        let inbox = TestInbox::new(AppendBehavior::Success);
+        let mut security = MeteredSecurity::new(1, 1);
+        security.stall_auth = true;
+        let security = Arc::new(security);
+        let app = crate::router_with_private_health(
+            inbox.clone(),
+            OtlpReceiverConfig::default()
+                .with_pre_auth_ingress_limits(1, std::time::Duration::from_secs(5), 1)
+                .unwrap(),
+            security.clone(),
+        );
+        let req = || {
+            Request::post("/v1/logs")
+                .header(CONTENT_TYPE, "application/x-protobuf")
+                .header("content-length", "1024")
+                .body(unpolled_body())
+                .unwrap()
+        };
+        let first = tokio::spawn(app.clone().oneshot(req()));
+        security.auth_started.notified().await;
+        assert_otlp_status(
+            app.oneshot(req()).await.unwrap(),
+            StatusCode::TOO_MANY_REQUESTS,
+            8,
+            OtlpWireEncoding::Protobuf,
+        )
+        .await;
+        assert_eq!(security.auth_calls.load(Ordering::SeqCst), 1);
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn credential_limits_precede_decode_scope_and_charge_and_never_raise_listener_caps() {
+        use flaggo_service_hosting::OtlpBodyLimits;
+        for (caps, global_wire, global_plain, coding, payload) in [
+            (
+                OtlpBodyLimits {
+                    maximum_wire_bytes: Some(2),
+                    maximum_decompressed_bytes: None,
+                },
+                1000,
+                1000,
+                None,
+                b"bad".to_vec(),
+            ),
+            (
+                OtlpBodyLimits {
+                    maximum_wire_bytes: None,
+                    maximum_decompressed_bytes: Some(2),
+                },
+                1000,
+                1000,
+                Some("gzip"),
+                gzip(b"bad"),
+            ),
+            (
+                OtlpBodyLimits {
+                    maximum_wire_bytes: Some(999),
+                    maximum_decompressed_bytes: None,
+                },
+                2,
+                1000,
+                None,
+                b"bad".to_vec(),
+            ),
+            (
+                OtlpBodyLimits {
+                    maximum_wire_bytes: None,
+                    maximum_decompressed_bytes: Some(999),
+                },
+                1000,
+                2,
+                Some("gzip"),
+                gzip(b"bad"),
+            ),
+        ] {
+            let mut auth = MeteredSecurity::new(1, 1);
+            auth.body_limits = caps;
+            let auth = Arc::new(auth);
+            let inbox = TestInbox::new(AppendBehavior::Success);
+            let app = crate::router_with_private_health(
+                inbox.clone(),
+                OtlpReceiverConfig::new(global_plain)
+                    .unwrap()
+                    .with_pre_auth_ingress_limits(global_wire, std::time::Duration::from_secs(2), 1)
+                    .unwrap(),
+                auth.clone(),
+            );
+            let mut req =
+                authenticated_request("/v1/logs", OtlpWireEncoding::ProtobufJson, payload);
+            if let Some(coding) = coding {
+                req.headers_mut()
+                    .insert(CONTENT_ENCODING, coding.parse().unwrap());
+            }
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert!(!response.headers().contains_key(RETRY_AFTER));
+            assert_otlp_status(
+                response,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                8,
+                OtlpWireEncoding::ProtobufJson,
+            )
+            .await;
+            let req = |authenticated| {
+                let mut req = Request::post("/v1/logs")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("content-length", "2000");
+                if authenticated {
+                    req = req.header("authorization", "Bearer test-key");
+                }
+                req.body(unpolled_body()).unwrap()
+            };
+            assert_otlp_status(
+                app.clone().oneshot(req(false)).await.unwrap(),
+                StatusCode::UNAUTHORIZED,
+                16,
+                OtlpWireEncoding::ProtobufJson,
+            )
+            .await;
+            assert_otlp_status(
+                app.clone().oneshot(req(true)).await.unwrap(),
+                StatusCode::PAYLOAD_TOO_LARGE,
+                8,
+                OtlpWireEncoding::ProtobufJson,
+            )
+            .await;
+            assert_eq!(auth.auth_calls.load(Ordering::SeqCst), 3);
+            assert!(auth.events.lock().unwrap().is_empty());
+            assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 0);
+            let mut exact =
+                authenticated_request("/v1/logs", OtlpWireEncoding::ProtobufJson, b"{}".to_vec());
+            if coding == Some("gzip") {
+                exact
+                    .headers_mut()
+                    .insert(CONTENT_ENCODING, "gzip".parse().unwrap());
+                *exact.body_mut() = Body::from(gzip(b"{}"));
+            }
+            assert_success(
+                app.oneshot(exact).await.unwrap(),
+                OtlpWireEncoding::ProtobufJson,
+            )
+            .await;
+            assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
     #[tokio::test]
     async fn deadline_includes_durable_append_without_acknowledging() {
         let directory = tempfile::tempdir().unwrap();
@@ -2137,6 +2353,9 @@ mod tests {
     struct ScopeSecurity(super::Access);
 
     struct MeteredSecurity {
+        auth_calls: AtomicUsize,
+        auth_started: Notify,
+        body_limits: flaggo_service_hosting::OtlpBodyLimits,
         quotas: Mutex<std::collections::BTreeMap<String, u32>>,
         events: Mutex<Vec<&'static str>>,
         admitted_scopes: Mutex<Vec<Vec<flaggo_contract::ResourceScope>>>,
@@ -2150,6 +2369,9 @@ mod tests {
     impl MeteredSecurity {
         fn new(a: u32, b: u32) -> Self {
             Self {
+                auth_calls: AtomicUsize::new(0),
+                auth_started: Notify::new(),
+                body_limits: Default::default(),
                 quotas: Mutex::new([("tenant-a".into(), a), ("tenant-b".into(), b)].into()),
                 events: Mutex::new(vec![]),
                 admitted_scopes: Mutex::new(vec![]),
@@ -2164,10 +2386,25 @@ mod tests {
 
     #[async_trait]
     impl flaggo_service_hosting::RequestSecurity for MeteredSecurity {
+        async fn authenticate_otlp(
+            &self,
+            headers: &axum::http::HeaderMap,
+        ) -> Result<
+            (
+                flaggo_service_hosting::Principal,
+                flaggo_service_hosting::OtlpBodyLimits,
+            ),
+            super::SecurityError,
+        > {
+            Ok((self.authenticate(headers).await?, self.body_limits))
+        }
+
         async fn authenticate(
             &self,
             headers: &axum::http::HeaderMap,
         ) -> Result<flaggo_service_hosting::Principal, super::SecurityError> {
+            self.auth_calls.fetch_add(1, Ordering::SeqCst);
+            self.auth_started.notify_one();
             if self.stall_auth {
                 std::future::pending::<()>().await;
             }

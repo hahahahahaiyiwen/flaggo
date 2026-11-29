@@ -58,6 +58,16 @@ maximum_concurrent_requests)` opts into three listener-local bounds. After
 authentication, an export takes one non-queued permit through append; saturation
 returns 429/code 8 without polling the body. Raw bytes are counted as streamed,
 including gzip framing; the existing decompressed ceiling is independent.
+Use `with_pre_auth_ingress_limits` with the same arguments to include credential
+lookup in that permit instead: saturation returns native 429 without starting
+authentication or polling the body. An admitted request still authenticates
+before media or size validation. `RequestSecurity::authenticate_otlp` defaults
+to one `authenticate` call and no body overrides. An adapter may return
+`(Principal, OtlpBodyLimits)` from one trusted credential lookup; each optional
+wire/decompressed ceiling can tighten, never increase, the listener limit.
+Declared oversize can be rejected without polling; actual streamed bytes and
+decompressed output remain bounded even without a length header. Oversize
+returns 413 before OTLP decode, scope authorization, quota admission or append.
 Parsing runs off the async executor and keeps its permit until it finishes,
 even if the caller disconnects or times out. Expiry is checked before append
 and again before acknowledging the receipt.

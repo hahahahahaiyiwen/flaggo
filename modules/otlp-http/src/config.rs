@@ -11,6 +11,7 @@ pub struct OtlpReceiverConfig {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct IngressLimits {
+    pub before_authentication: bool,
     pub maximum_wire_bytes: usize,
     pub request_timeout: Duration,
     pub maximum_concurrent_requests: usize,
@@ -50,11 +51,30 @@ impl OtlpReceiverConfig {
             return Err("wire bytes and request timeout must be positive, the deadline must be representable, and concurrency must fit a positive semaphore permit count".into());
         }
         self.ingress = Some(IngressLimits {
+            before_authentication: false,
             maximum_wire_bytes,
             request_timeout,
             maximum_concurrent_requests,
         });
         Ok(self)
+    }
+
+    /// Include in-flight authentication in the same no-wait listener concurrency limit.
+    pub fn with_pre_auth_ingress_limits(
+        self,
+        maximum_wire_bytes: usize,
+        request_timeout: Duration,
+        maximum_concurrent_requests: usize,
+    ) -> Result<Self, String> {
+        let mut bounded = self.with_ingress_limits(
+            maximum_wire_bytes,
+            request_timeout,
+            maximum_concurrent_requests,
+        )?;
+        if let Some(limits) = &mut bounded.ingress {
+            limits.before_authentication = true;
+        }
+        Ok(bounded)
     }
 
     /// Opt in only at a trusted-local listener; public health must not reveal inventory.
