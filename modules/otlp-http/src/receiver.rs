@@ -345,6 +345,9 @@ async fn ingest_with_span(
         }
     };
     for scope in &scopes {
+        if expired() {
+            return timeout();
+        }
         let error = match state
             .security
             .authorize(&principal, scope, None, Operation::IngestOtlp)
@@ -2363,6 +2366,7 @@ mod tests {
         unavailable: bool,
         authorization_unavailable: bool,
         stall_auth: bool,
+        slow_first_scope: bool,
         slow_admission: bool,
     }
 
@@ -2379,6 +2383,7 @@ mod tests {
                 unavailable: false,
                 authorization_unavailable: false,
                 stall_auth: false,
+                slow_first_scope: false,
                 slow_admission: false,
             }
         }
@@ -2423,6 +2428,9 @@ mod tests {
             operation: super::Operation,
         ) -> Result<super::Access, super::SecurityError> {
             self.events.lock().unwrap().push("authorize");
+            if self.slow_first_scope && scope.tenant == "tenant-a" {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
             if self.authorization_unavailable {
                 return Err(super::SecurityError::Unavailable(
                     "private authority detail".into(),
@@ -2478,6 +2486,38 @@ mod tests {
             }
             Ok(super::RequestAdmission::Accepted)
         }
+    }
+
+    #[tokio::test]
+    async fn deadline_after_first_allowed_scope_prevents_second_lookup() {
+        let mut security = MeteredSecurity::new(1, 1);
+        security.slow_first_scope = true;
+        let security = Arc::new(security);
+        let inbox = TestInbox::new(AppendBehavior::Success);
+        let app = crate::router_with_private_health(
+            inbox.clone(),
+            OtlpReceiverConfig::default()
+                .with_pre_auth_ingress_limits(1 << 16, std::time::Duration::from_millis(200), 1)
+                .unwrap(),
+            security.clone(),
+        );
+        let response = app
+            .oneshot(authenticated_request(
+                "/v1/logs",
+                OtlpWireEncoding::ProtobufJson,
+                mixed_authority_logs_json().to_vec(),
+            ))
+            .await
+            .unwrap();
+        assert_otlp_status(
+            response,
+            StatusCode::GATEWAY_TIMEOUT,
+            4,
+            OtlpWireEncoding::ProtobufJson,
+        )
+        .await;
+        assert_eq!(*security.events.lock().unwrap(), ["authorize"]);
+        assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

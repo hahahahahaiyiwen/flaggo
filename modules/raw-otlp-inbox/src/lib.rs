@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     error::Error,
     num::{NonZeroU16, NonZeroU64},
     str::FromStr,
@@ -113,14 +114,15 @@ impl OtlpAuthorizationEnvelope {
         {
             return Err(InvalidAuthorization);
         }
-        if let Some(ReportedSource::BrowserReported { records }) = &self.source
-            && records.iter().any(|binding| {
+        if let Some(ReportedSource::BrowserReported { records }) = &self.source {
+            let scopes: HashSet<_> = self.scopes.iter().collect();
+            if records.iter().any(|binding| {
                 binding.resource.resource_key().is_err()
-                    || !self.scopes.contains(&binding.resource.scope)
+                    || !scopes.contains(&binding.resource.scope)
                     || !is_sha256_digest(&binding.contract_digest)
-            })
-        {
-            return Err(InvalidAuthorization);
+            }) {
+                return Err(InvalidAuthorization);
+            }
         }
         Ok(())
     }
@@ -535,4 +537,40 @@ pub trait RawOtlpInbox: Send + Sync {
 #[async_trait]
 pub trait RawOtlpInboxRetention: Send + Sync {
     async fn enforce_retention(&self) -> Result<RawOtlpInboxRetentionResult, RawOtlpInboxError>;
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_membership_preserves_retained_order_repeats_and_exact_scope() {
+        let binding = |environment: &str| BrowserRecordBinding {
+            resource: ContractResourceId::new(
+                ResourceScope::new("tenant".into(), "app".into(), environment.into()).unwrap(),
+                "contract".into(),
+            )
+            .unwrap(),
+            contract_digest: format!("sha256:{}", "a".repeat(64)),
+        };
+        let a = binding("Prod");
+        let b = binding("prod");
+        let records = vec![a.clone(), b.clone(), a.clone()];
+        let mut envelope = OtlpAuthorizationEnvelope::classified(
+            "producer".into(),
+            vec![a.resource.scope.clone(), b.resource.scope.clone()],
+            ReportedSource::BrowserReported { records },
+        )
+        .unwrap();
+        // Deserialization does not canonicalize a retained envelope's vectors.
+        envelope.scopes = vec![b.resource.scope.clone(), b.resource.scope, a.resource.scope];
+        let retained = envelope.clone();
+        envelope.validate().unwrap();
+        assert_eq!(envelope, retained);
+        envelope.scopes.pop();
+        assert_eq!(
+            envelope.validate_retained_shape(),
+            Err(InvalidAuthorization)
+        );
+    }
 }
