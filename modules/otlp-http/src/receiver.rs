@@ -87,13 +87,7 @@ async fn ingest(signal: OtlpSignal, state: AppState, headers: HeaderMap, body: B
         .await
         {
             Ok(response) => response,
-            Err(_) => {
-                let encoding =
-                    request_wire_encoding(&headers).unwrap_or(OtlpWireEncoding::ProtobufJson);
-                let compression = request_compression(&headers, encoding)
-                    .map_or("unknown", |value| value.as_str());
-                deadline_response(&state, signal, encoding, compression)
-            }
+            Err(_) => deadline_response(&state, signal, &headers),
         }
     }
     .instrument(span)
@@ -107,6 +101,26 @@ async fn ingest_with_span(
     body: Body,
     deadline: Option<tokio::time::Instant>,
 ) -> Response {
+    let expired = || deadline.is_some_and(|end| tokio::time::Instant::now() >= end);
+    let timeout = || deadline_response(&state, signal, headers);
+    // A provider can return Ready after the deadline within a single poll.
+    // Choose the terminal response before recording any rejection telemetry.
+    let reject = |encoding: &str, compression: &str, outcome: &str, category: &str, size, error| {
+        if expired() {
+            timeout()
+        } else {
+            reject_request(
+                &state,
+                signal,
+                encoding,
+                compression,
+                outcome,
+                category,
+                size,
+                error,
+            )
+        }
+    };
     let principal = match state.security.authenticate(headers).await {
         Ok(principal) => principal,
         Err(error) => {
@@ -115,33 +129,20 @@ async fn ingest_with_span(
                 request_wire_encoding(headers).unwrap_or(OtlpWireEncoding::ProtobufJson),
             );
             let (outcome, category) = error.security_dimensions();
-            return reject_request(
-                &state, signal, "unknown", "unknown", outcome, category, None, error,
-            );
+            return reject("unknown", "unknown", outcome, category, None, error);
         }
     };
     let wire_encoding = match request_wire_encoding(headers) {
         Ok(value) => value,
         Err(error) => {
-            return reject_request(
-                &state,
-                signal,
-                "unknown",
-                "unknown",
-                "invalid",
-                "validation",
-                None,
-                error,
-            );
+            return reject("unknown", "unknown", "invalid", "validation", None, error);
         }
     };
     Span::current().record("flaggo.otlp.encoding", wire_encoding.as_str());
     let transport_compression = match request_compression(headers, wire_encoding) {
         Ok(value) => value,
         Err(error) => {
-            return reject_request(
-                &state,
-                signal,
+            return reject(
                 wire_encoding.as_str(),
                 "unknown",
                 "invalid",
@@ -153,9 +154,7 @@ async fn ingest_with_span(
     };
     Span::current().record("flaggo.otlp.compression", transport_compression.as_str());
     let reject_body = |status, code, message, outcome, category| {
-        reject_request(
-            &state,
-            signal,
+        reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             outcome,
@@ -198,9 +197,7 @@ async fn ingest_with_span(
         }
         Ok(value) => value,
         Err(BodyReadError::TooLarge) => {
-            return reject_request(
-                &state,
-                signal,
+            return reject(
                 wire_encoding.as_str(),
                 transport_compression.as_str(),
                 "invalid",
@@ -215,9 +212,7 @@ async fn ingest_with_span(
             );
         }
         Err(BodyReadError::Invalid) => {
-            return reject_request(
-                &state,
-                signal,
+            return reject(
                 wire_encoding.as_str(),
                 transport_compression.as_str(),
                 "invalid",
@@ -233,15 +228,6 @@ async fn ingest_with_span(
         }
     };
     let payload_size = u64::try_from(payload.len()).unwrap_or(u64::MAX);
-    let expired = || deadline.is_some_and(|end| tokio::time::Instant::now() >= end);
-    let timeout = || {
-        deadline_response(
-            &state,
-            signal,
-            wire_encoding,
-            transport_compression.as_str(),
-        )
-    };
     if expired() {
         return timeout();
     }
@@ -285,9 +271,7 @@ async fn ingest_with_span(
     let scopes = match scopes {
         Ok(scopes) => scopes,
         Err(message) => {
-            return reject_request(
-                &state,
-                signal,
+            return reject(
                 wire_encoding.as_str(),
                 transport_compression.as_str(),
                 "invalid",
@@ -324,9 +308,7 @@ async fn ingest_with_span(
             Err(error) => security_error(error, wire_encoding),
         };
         let (outcome, category) = error.security_dimensions();
-        return reject_request(
-            &state,
-            signal,
+        return reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             outcome,
@@ -339,9 +321,7 @@ async fn ingest_with_span(
         Ok(envelope) => envelope,
         Err(error) => {
             tracing::error!(%error, "Identity provider returned an invalid OTLP producer");
-            return reject_request(
-                &state,
-                signal,
+            return reject(
                 wire_encoding.as_str(),
                 transport_compression.as_str(),
                 "unavailable",
@@ -394,9 +374,7 @@ async fn ingest_with_span(
         }
     };
     if let Some((outcome, category, error)) = admission_error {
-        return reject_request(
-            &state,
-            signal,
+        return reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             outcome,
@@ -437,9 +415,7 @@ async fn ingest_with_span(
             );
             success_response(wire_encoding)
         }
-        Err(RawOtlpInboxError::AuthorizationHidden) => reject_request(
-            &state,
-            signal,
+        Err(RawOtlpInboxError::AuthorizationHidden) => reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             "invalid",
@@ -454,9 +430,7 @@ async fn ingest_with_span(
         ),
         Err(RawOtlpInboxError::AdmissionLimited {
             retry_after_seconds,
-        }) => reject_request(
-            &state,
-            signal,
+        }) => reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             "capacity_exhausted",
@@ -470,9 +444,7 @@ async fn ingest_with_span(
             )
             .retry_after_seconds(retry_after_seconds),
         ),
-        Err(RawOtlpInboxError::PayloadTooLarge) => reject_request(
-            &state,
-            signal,
+        Err(RawOtlpInboxError::PayloadTooLarge) => reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             "invalid",
@@ -485,9 +457,7 @@ async fn ingest_with_span(
                 wire_encoding,
             ),
         ),
-        Err(RawOtlpInboxError::CapacityExceeded { .. }) => reject_request(
-            &state,
-            signal,
+        Err(RawOtlpInboxError::CapacityExceeded { .. }) => reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             "capacity_exhausted",
@@ -501,9 +471,7 @@ async fn ingest_with_span(
             )
             .retry_after(),
         ),
-        Err(RawOtlpInboxError::ResourceCapacityExceeded { .. }) => reject_request(
-            &state,
-            signal,
+        Err(RawOtlpInboxError::ResourceCapacityExceeded { .. }) => reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             "capacity_exhausted",
@@ -516,9 +484,7 @@ async fn ingest_with_span(
                 wire_encoding,
             ),
         ),
-        Err(_) => reject_request(
-            &state,
-            signal,
+        Err(_) => reject(
             wire_encoding.as_str(),
             transport_compression.as_str(),
             "unavailable",
@@ -535,16 +501,15 @@ async fn ingest_with_span(
     }
 }
 
-fn deadline_response(
-    state: &AppState,
-    signal: OtlpSignal,
-    encoding: OtlpWireEncoding,
-    compression: &str,
-) -> Response {
+fn deadline_response(state: &AppState, signal: OtlpSignal, headers: &HeaderMap) -> Response {
+    let known_encoding = request_wire_encoding(headers).ok();
+    let response_encoding = known_encoding.unwrap_or(OtlpWireEncoding::ProtobufJson);
+    let compression =
+        request_compression(headers, response_encoding).map_or("unknown", |v| v.as_str());
     reject_request(
         state,
         signal,
-        encoding.as_str(),
+        known_encoding.map_or("unknown", |v| v.as_str()),
         compression,
         "unavailable",
         "timeout",
@@ -553,7 +518,7 @@ fn deadline_response(
             StatusCode::GATEWAY_TIMEOUT,
             4,
             "OTLP request deadline exceeded; append was not acknowledged.",
-            encoding,
+            response_encoding,
         ),
     )
 }
@@ -1808,6 +1773,27 @@ mod tests {
                 .await;
                 assert_eq!(response.status().as_u16(), status);
             }
+            let mut auth = MeteredSecurity::new(1, 1);
+            auth.stall_auth = true;
+            let app = router(
+                TestInbox::new(AppendBehavior::Success),
+                OtlpReceiverConfig::default()
+                    .with_ingress_limits(64, std::time::Duration::from_millis(10), 1)
+                    .unwrap(),
+                RawOtlpInboxLimits::default(),
+                Arc::new(auth),
+            );
+            let response = app
+                .oneshot(request("/v1/logs", None, None, vec![]))
+                .await
+                .unwrap();
+            assert_otlp_status(
+                response,
+                StatusCode::GATEWAY_TIMEOUT,
+                4,
+                OtlpWireEncoding::ProtobufJson,
+            )
+            .await;
             tokio::task::spawn_blocking(move || obs.shutdown())
                 .await
                 .unwrap()
@@ -1847,7 +1833,6 @@ mod tests {
             let dimensions = |attrs: &[KeyValue]| {
                 for (key, value) in [
                     ("flaggo.otlp.signal", "logs"),
-                    ("flaggo.otlp.encoding", "protobuf-json"),
                     ("flaggo.otlp.compression", "identity"),
                 ] {
                     assert_eq!(string(attrs, key).as_deref(), Some(value));
@@ -1855,6 +1840,7 @@ mod tests {
                 (
                     string(attrs, "flaggo.operation.outcome").unwrap(),
                     string(attrs, "flaggo.failure.category").unwrap(),
+                    string(attrs, "flaggo.otlp.encoding").unwrap(),
                 )
             };
             let spans = capture
@@ -1901,9 +1887,18 @@ mod tests {
                 assert_eq!(
                     actual,
                     [
-                        ("capacity_exhausted".into(), "capacity".into()),
-                        ("invalid".into(), "not_found".into()),
-                        ("unavailable".into(), "timeout".into())
+                        (
+                            "capacity_exhausted".into(),
+                            "capacity".into(),
+                            "protobuf-json".into()
+                        ),
+                        ("invalid".into(), "not_found".into(), "protobuf-json".into()),
+                        (
+                            "unavailable".into(),
+                            "timeout".into(),
+                            "protobuf-json".into()
+                        ),
+                        ("unavailable".into(), "timeout".into(), "unknown".into())
                     ]
                 );
             }
@@ -2148,6 +2143,8 @@ mod tests {
         access: super::Access,
         unavailable: bool,
         authorization_unavailable: bool,
+        stall_auth: bool,
+        slow_admission: bool,
     }
 
     impl MeteredSecurity {
@@ -2159,6 +2156,8 @@ mod tests {
                 access: super::Access::Allowed,
                 unavailable: false,
                 authorization_unavailable: false,
+                stall_auth: false,
+                slow_admission: false,
             }
         }
     }
@@ -2169,6 +2168,9 @@ mod tests {
             &self,
             headers: &axum::http::HeaderMap,
         ) -> Result<flaggo_service_hosting::Principal, super::SecurityError> {
+            if self.stall_auth {
+                std::future::pending::<()>().await;
+            }
             flaggo_service_hosting::RequestSecurity::authenticate(
                 &ScopeSecurity(self.access),
                 headers,
@@ -2218,6 +2220,10 @@ mod tests {
         {
             assert_eq!(principal.subject, "producer-a");
             self.events.lock().unwrap().push("admit");
+            if self.slow_admission {
+                // Simulate a provider returning Ready in a poll that crossed the deadline.
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
             self.admitted_scopes.lock().unwrap().push(scopes.to_vec());
             if self.unavailable {
                 return Err(flaggo_service_hosting::RequestAdmissionError::Unavailable);
@@ -2234,6 +2240,42 @@ mod tests {
                 *quotas.get_mut(tenant).unwrap() -= 1;
             }
             Ok(super::RequestAdmission::Accepted)
+        }
+    }
+
+    #[tokio::test]
+    async fn deadline_wins_over_ready_late_quota_or_unavailable_rejection() {
+        for unavailable in [false, true] {
+            let mut auth = MeteredSecurity::new(0, 0);
+            auth.unavailable = unavailable;
+            auth.slow_admission = true;
+            let auth = Arc::new(auth);
+            let inbox = TestInbox::new(AppendBehavior::Success);
+            let app = router(
+                inbox.clone(),
+                OtlpReceiverConfig::default()
+                    .with_ingress_limits(1 << 16, std::time::Duration::from_millis(200), 1)
+                    .unwrap(),
+                RawOtlpInboxLimits::default(),
+                auth.clone(),
+            );
+            let response = app
+                .oneshot(authenticated_request(
+                    "/v1/logs",
+                    OtlpWireEncoding::ProtobufJson,
+                    mixed_authority_logs_json().to_vec(),
+                ))
+                .await
+                .unwrap();
+            assert_otlp_status(
+                response,
+                StatusCode::GATEWAY_TIMEOUT,
+                4,
+                OtlpWireEncoding::ProtobufJson,
+            )
+            .await;
+            assert!(auth.events.lock().unwrap().contains(&"admit"));
+            assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 0);
         }
     }
 

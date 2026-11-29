@@ -985,6 +985,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "flaggo-contract",
+ "flaggo-contract-store",
  "flaggo-raw-otlp-inbox",
  "futures-util",
  "serde",

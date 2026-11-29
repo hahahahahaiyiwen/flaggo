@@ -56,6 +56,13 @@ before evaluating user SQL. The SQLite relation exposes `source_class` and
 original source-based visibility. Filter `source_class = 'backend-reported'`
 when a question specifically requires backend evidence.
 
+Live query scope uses the accepted contract's exact name bytes, including the
+legacy final-LF spelling. It is never trimmed or aliased. New browser bindings
+require whole-string identifiers (no final LF); legacy/backend evidence remains
+readable for an existing contract even when it cannot receive new browser evidence.
+Adapters reading retained envelopes should call `validate_retained_shape`, not
+the stricter append-time `validate`; replay diagnoses historical binding failures.
+
 The [ordered compatibility fixture](../../contracts/fixtures/browser-record-bindings-v1.json)
 is exported as `flaggo_core_conformance::evidence::BROWSER_RECORD_BINDINGS_V1`.
 Use `payload` as the unchanged traces export. In each case select the listed

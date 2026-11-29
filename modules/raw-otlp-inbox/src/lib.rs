@@ -96,9 +96,11 @@ impl OtlpAuthorizationEnvelope {
         Ok(())
     }
 
-    // Historical rows could contain a final LF. Preserve them for the projector's
-    // authorization diagnostic; malformed envelopes remain storage errors.
-    fn validate_retained_shape(&self) -> Result<(), InvalidAuthorization> {
+    /// Validate stored envelope structure when reading an existing row. This
+    /// preserves historical bindings for a checkpointable replay diagnostic;
+    /// it does not authorize admission or projection. Use `validate` on append
+    /// and verify the binding against the decoded record evidence on replay.
+    pub fn validate_retained_shape(&self) -> Result<(), InvalidAuthorization> {
         let expected_profile = if self.source.is_some() {
             CLASSIFIED_OTLP_AUTHORIZATION_PROFILE
         } else {

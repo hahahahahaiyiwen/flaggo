@@ -350,7 +350,9 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
 }
 
 fn validate_scope(scope: &EvidenceQueryScope) -> Result<(), EvidenceStoreError> {
-    if !crate::is_authority_identifier(&scope.contract_name) {
+    // Query the exact accepted contract name, including the historical final-LF
+    // spelling. Browser bindings have a stricter admission rule; never trim here.
+    if !flaggo_contract::validation::is_decision_name(&scope.contract_name) {
         return Err(EvidenceStoreError::InvalidQuery(
             "invalid contract name".into(),
         ));
