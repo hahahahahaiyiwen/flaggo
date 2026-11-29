@@ -267,10 +267,12 @@ cargo run -p flaggo-contract-service -- --migrate-v3-to-v4
 $env:FLAGGO_DATABASE_URL = "<SQLite URL for that same file>"
 cargo run -p flaggo-otel-ingestion -- --migrate-v1-to-v2
 cargo run -p flaggo-evidence-materializer -- --migrate-v4-to-v5
+cargo run -p flaggo-evidence-materializer -- --migrate-v5-to-v6
 ```
 
-The evidence migration adds schema-5 ownership metadata while preserving exact
-observations and existing checkpoints. It does not replay prior batches.
+Evidence schema 5 adds ownership metadata; schema 6 adds source class and bound
+contract name. Existing observations remain legacy-unknown, with no bound name.
+Neither migration rehashes observations, moves checkpoints or replays batches.
 The first operation atomically migrates contract schema 3 and executable schema
 4/5 to 4/6, deriving scope from existing accepted content. It preserves exact
 artifact/provenance bytes, digests, timestamps and lifecycle state; any invalid

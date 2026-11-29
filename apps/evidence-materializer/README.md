@@ -92,12 +92,14 @@ exits when it observes a fence conflict.
 This is ordered ownership replacement, not a time-expiring distributed lease.
 No worker-clock assumption, hosted lease duration or automatic failover policy
 is introduced. Schema 5 adds ownership metadata without rewriting observations,
-catalog bytes or checkpoints. With writers stopped, migrate an existing schema-4
-database explicitly:
+catalog bytes or checkpoints. Schema 6 adds source class and bound contract name;
+existing observations remain legacy-unknown without a bound name, rehash or replay.
+Stop writers, back up the database, then run each migration from its source version:
 
 ```powershell
 $env:FLAGGO_DATABASE_URL = "<existing SQLite URL>"
 cargo run -p flaggo-evidence-materializer -- --migrate-v4-to-v5
+cargo run -p flaggo-evidence-materializer -- --migrate-v5-to-v6
 ```
 
 ## Execution model

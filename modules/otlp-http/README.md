@@ -58,6 +58,9 @@ maximum_concurrent_requests)` opts into three listener-local bounds. After
 authentication, an export takes one non-queued permit through append; saturation
 returns 429/code 8 without polling the body. Raw bytes are counted as streamed,
 including gzip framing; the existing decompressed ceiling is independent.
+Parsing runs off the async executor and keeps its permit until it finishes,
+even if the caller disconnects or times out. Expiry is checked before append
+and again before acknowledging the receipt.
 The total deadline spans authentication through durable acknowledgement, returning
 504/code 4 with a timeout failure when exceeded. An append in progress may
 already have committed: a timeout is not proof of rollback, and a retry is a

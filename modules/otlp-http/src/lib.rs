@@ -14,6 +14,9 @@ use opentelemetry::{
 };
 use serde_json::{Value, json};
 
+#[cfg(test)]
+#[path = "../../../tests/support/otlp_capture.rs"]
+mod capture;
 mod config;
 mod receiver;
 

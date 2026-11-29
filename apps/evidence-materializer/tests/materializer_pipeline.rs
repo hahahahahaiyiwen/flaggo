@@ -44,6 +44,85 @@ const CONTRACT_DIGEST_TWO: &str =
     "sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
 #[tokio::test]
+async fn retained_non_exact_browser_name_is_diagnosed_and_checkpointed() {
+    let corpus = include_str!("../../../contracts/fixtures/browser-record-bindings-v1.json");
+    let fixture = Fixture::new().await;
+    let materializer = EvidenceMaterializer::new(
+        fixture.inbox.clone(),
+        fixture.store.clone(),
+        NonZeroU16::new(1).unwrap(),
+    )
+    .await
+    .unwrap();
+    let catalog = compile_catalog(CONTRACT_DIGEST_ONE, evidence_sources());
+    let original: serde_json::Value = serde_json::from_str(corpus).unwrap();
+    for (name, valid) in [("alpha\n".to_owned(), false), ("a".repeat(128), true)] {
+        let changed: serde_json::Value = serde_json::from_str(
+            &corpus.replace("\"demo.contract\"", &serde_json::to_string(&name).unwrap()),
+        )
+        .unwrap();
+        let payload = serde_json::to_vec(&changed["payload"]).unwrap();
+        let request = flaggo_otlp_codec::decode_export_request(
+            OtlpSignal::Traces,
+            OtlpWireEncoding::ProtobufJson,
+            &payload,
+        )
+        .unwrap();
+        assert_eq!(request.browser_record_targets().is_ok(), valid);
+        let envelope: flaggo_raw_otlp_inbox::OtlpAuthorizationEnvelope =
+            serde_json::from_value(changed["authorization"].clone()).unwrap();
+        assert_eq!(envelope.validate().is_ok(), valid);
+        let receipt = fixture
+            .inbox
+            .append(NewRawOtlpBatch::new(
+                OtlpSignal::Traces,
+                OtlpWireEncoding::ProtobufJson,
+                OtlpTransportCompression::Identity,
+                DEFAULT_OTLP_PROFILE_VERSION.parse().unwrap(),
+                payload,
+                if valid {
+                    envelope
+                } else {
+                    serde_json::from_value(original["authorization"].clone()).unwrap()
+                },
+            ))
+            .await
+            .unwrap();
+        if !valid {
+            // Recreate a previously accepted row without weakening append validation.
+            let pool = sqlx::SqlitePool::connect(&format!(
+                "sqlite://{}",
+                fixture._directory.path().join("telemetry.db").display()
+            ))
+            .await
+            .unwrap();
+            sqlx::query("UPDATE raw_otlp_inbox_batches SET authorization_json = ?")
+                .bind(changed["authorization"].to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+            let rows = fixture
+                .inbox
+                .read_after(None, NonZeroU16::new(1).unwrap())
+                .await
+                .unwrap();
+            let decoded = decode_batch(&rows[0]);
+            assert_eq!(decoded.candidate_count(), 0);
+            assert_eq!(decoded.diagnostics[0].code, "otlp.authorization_failed");
+        }
+        let committed = materializer.run_once(&catalog).await.unwrap();
+        assert_eq!(committed.observations_created, if valid { 3 } else { 0 });
+        assert_eq!(committed.diagnostics_created, u64::from(!valid));
+        assert_eq!(
+            materializer.inspect().await.unwrap().checkpoint_batch_id,
+            Some(receipt.inbox_batch_id.get())
+        );
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn ordered_browser_bindings_survive_replay_and_scoped_queries() {
     use flaggo_evidence_store::EvidenceValue;
     use flaggo_raw_otlp_inbox::{OtlpAuthorizationEnvelope, ReportedSource};

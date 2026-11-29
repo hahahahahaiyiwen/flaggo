@@ -11,6 +11,7 @@ default = ["sqlite"]
 sqlite = ["dep:futures-util", "dep:sqlparser", "dep:sqlx", "dep:tokio"]
 
 [dependencies]
+flaggo-contract = { version = "0.1.0", path = "../contract" }
 async-trait = "0.1.89"
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
 futures-util = { version = "0.3.31", optional = true }

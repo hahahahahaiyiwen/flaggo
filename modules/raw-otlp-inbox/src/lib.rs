@@ -85,6 +85,20 @@ impl OtlpAuthorizationEnvelope {
     }
 
     pub fn validate(&self) -> Result<(), InvalidAuthorization> {
+        self.validate_retained_shape()?;
+        if let Some(ReportedSource::BrowserReported { records }) = &self.source
+            && records
+                .iter()
+                .any(|binding| !binding.has_exact_identifiers())
+        {
+            return Err(InvalidAuthorization);
+        }
+        Ok(())
+    }
+
+    // Historical rows could contain a final LF. Preserve them for the projector's
+    // authorization diagnostic; malformed envelopes remain storage errors.
+    fn validate_retained_shape(&self) -> Result<(), InvalidAuthorization> {
         let expected_profile = if self.source.is_some() {
             CLASSIFIED_OTLP_AUTHORIZATION_PROFILE
         } else {
@@ -120,6 +134,20 @@ impl OtlpAuthorizationEnvelope {
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[error("Invalid or unsupported OTLP authorization envelope")]
 pub struct InvalidAuthorization;
+
+impl BrowserRecordBinding {
+    pub fn has_exact_identifiers(&self) -> bool {
+        let scope = &self.resource.scope;
+        [
+            &self.resource.name,
+            &scope.tenant,
+            &scope.application,
+            &scope.environment,
+        ]
+        .into_iter()
+        .all(|value| flaggo_contract::validation::is_exact_identifier(value))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum OtlpSignal {

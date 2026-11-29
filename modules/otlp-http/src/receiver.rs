@@ -77,11 +77,12 @@ async fn ingest(signal: OtlpSignal, state: AppState, headers: HeaderMap, body: B
     }
     async {
         let Some(limits) = state.receiver.ingress else {
-            return ingest_with_span(signal, state, &headers, body).await;
+            return ingest_with_span(signal, state, &headers, body, None).await;
         };
-        match tokio::time::timeout(
-            limits.request_timeout,
-            ingest_with_span(signal, state.clone(), &headers, body),
+        let deadline = tokio::time::Instant::now() + limits.request_timeout;
+        match tokio::time::timeout_at(
+            deadline,
+            ingest_with_span(signal, state.clone(), &headers, body, Some(deadline)),
         )
         .await
         {
@@ -91,21 +92,7 @@ async fn ingest(signal: OtlpSignal, state: AppState, headers: HeaderMap, body: B
                     request_wire_encoding(&headers).unwrap_or(OtlpWireEncoding::ProtobufJson);
                 let compression = request_compression(&headers, encoding)
                     .map_or("unknown", |value| value.as_str());
-                reject_request(
-                    &state,
-                    signal,
-                    encoding.as_str(),
-                    compression,
-                    "failure",
-                    "timeout",
-                    None,
-                    OtlpHttpError::new(
-                        StatusCode::GATEWAY_TIMEOUT,
-                        4,
-                        "OTLP request deadline exceeded; append was not acknowledged.",
-                        encoding,
-                    ),
-                )
+                deadline_response(&state, signal, encoding, compression)
             }
         }
     }
@@ -118,22 +105,18 @@ async fn ingest_with_span(
     state: AppState,
     headers: &HeaderMap,
     body: Body,
+    deadline: Option<tokio::time::Instant>,
 ) -> Response {
     let principal = match state.security.authenticate(headers).await {
         Ok(principal) => principal,
         Err(error) => {
+            let error = security_error(
+                error,
+                request_wire_encoding(headers).unwrap_or(OtlpWireEncoding::ProtobufJson),
+            );
+            let (outcome, category) = error.security_dimensions();
             return reject_request(
-                &state,
-                signal,
-                "unknown",
-                "unknown",
-                "denied",
-                "authorization",
-                None,
-                security_error(
-                    error,
-                    request_wire_encoding(headers).unwrap_or(OtlpWireEncoding::ProtobufJson),
-                ),
+                &state, signal, "unknown", "unknown", outcome, category, None, error,
             );
         }
     };
@@ -181,8 +164,8 @@ async fn ingest_with_span(
             OtlpHttpError::new(status, code, message, wire_encoding),
         )
     };
-    let _permit = match &state.permits {
-        Some(permits) => match permits.try_acquire() {
+    let permit = match &state.permits {
+        Some(permits) => match permits.clone().try_acquire_owned() {
             Ok(permit) => Some(permit),
             Err(_) => {
                 return reject_body(
@@ -250,29 +233,58 @@ async fn ingest_with_span(
         }
     };
     let payload_size = u64::try_from(payload.len()).unwrap_or(u64::MAX);
-    let request = match decode_export_request(signal, wire_encoding, &payload) {
-        Ok(request) => request,
-        Err(_) => {
-            return reject_request(
-                &state,
-                signal,
-                wire_encoding.as_str(),
-                transport_compression.as_str(),
-                "invalid",
-                "validation",
-                Some(payload_size),
-                OtlpHttpError::new(
-                    StatusCode::BAD_REQUEST,
-                    INVALID_ARGUMENT,
-                    "Request body is not a valid export request for this OTLP signal.",
-                    wire_encoding,
-                ),
-            );
-        }
+    let expired = || deadline.is_some_and(|end| tokio::time::Instant::now() >= end);
+    let timeout = || {
+        deadline_response(
+            &state,
+            signal,
+            wire_encoding,
+            transport_compression.as_str(),
+        )
     };
-    let scopes = match request.resource_scopes() {
+    if expired() {
+        return timeout();
+    }
+    let decode = move || {
+        let scopes = decode_export_request(signal, wire_encoding, &payload)
+            .map_err(|_| "Request body is not a valid export request for this OTLP signal.")
+            .and_then(|request| {
+                request.resource_scopes().map_err(
+                    |_| "Every OTLP Resource must declare a valid, unambiguous Flaggo scope.",
+                )
+            });
+        (payload, scopes)
+    };
+    // A timed-out/disconnected request cannot release a still-running parser's permit.
+    let (payload, scopes, _permit) = if let Some(permit) = permit {
+        match tokio::task::spawn_blocking(move || {
+            let (payload, scopes) = decode();
+            (payload, scopes, Some(permit))
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::error!(%error, "OTLP decoder worker failed");
+                return reject_body(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    UNAVAILABLE,
+                    "OTLP decoder unavailable.",
+                    "unavailable",
+                    "internal",
+                );
+            }
+        }
+    } else {
+        let (payload, scopes) = decode();
+        (payload, scopes, None)
+    };
+    if expired() {
+        return timeout();
+    }
+    let scopes = match scopes {
         Ok(scopes) => scopes,
-        Err(_) => {
+        Err(message) => {
             return reject_request(
                 &state,
                 signal,
@@ -284,7 +296,7 @@ async fn ingest_with_span(
                 OtlpHttpError::new(
                     StatusCode::BAD_REQUEST,
                     INVALID_ARGUMENT,
-                    "Every OTLP Resource must declare a valid, unambiguous Flaggo scope.",
+                    message,
                     wire_encoding,
                 ),
             );
@@ -311,13 +323,14 @@ async fn ingest_with_span(
             ),
             Err(error) => security_error(error, wire_encoding),
         };
+        let (outcome, category) = error.security_dimensions();
         return reject_request(
             &state,
             signal,
             wire_encoding.as_str(),
             transport_compression.as_str(),
-            "denied",
-            "authorization",
+            outcome,
+            category,
             Some(payload_size),
             error,
         );
@@ -332,7 +345,7 @@ async fn ingest_with_span(
                 wire_encoding.as_str(),
                 transport_compression.as_str(),
                 "unavailable",
-                "authorization",
+                "dependency",
                 Some(payload_size),
                 OtlpHttpError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -344,6 +357,9 @@ async fn ingest_with_span(
         }
     };
 
+    if expired() {
+        return timeout();
+    }
     let admission_error = match state
         .security
         .admit_authorized_otlp(&principal, authorization.scopes())
@@ -353,7 +369,7 @@ async fn ingest_with_span(
         Ok(RequestAdmission::Limited {
             retry_after_seconds,
         }) => Some((
-            "limited",
+            "capacity_exhausted",
             "capacity",
             OtlpHttpError::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -401,7 +417,14 @@ async fn ingest_with_span(
         payload,
         authorization,
     );
-    match state.inbox.append(batch).await {
+    if expired() {
+        return timeout();
+    }
+    let appended = state.inbox.append(batch).await;
+    if expired() {
+        return timeout();
+    }
+    match appended {
         Ok(_) => {
             Span::current().record("flaggo.operation.outcome", "success");
             state.observability.record_request(
@@ -419,8 +442,8 @@ async fn ingest_with_span(
             signal,
             wire_encoding.as_str(),
             transport_compression.as_str(),
-            "denied",
-            "authorization",
+            "invalid",
+            "not_found",
             Some(payload_size),
             OtlpHttpError::new(
                 StatusCode::NOT_FOUND,
@@ -512,6 +535,29 @@ async fn ingest_with_span(
     }
 }
 
+fn deadline_response(
+    state: &AppState,
+    signal: OtlpSignal,
+    encoding: OtlpWireEncoding,
+    compression: &str,
+) -> Response {
+    reject_request(
+        state,
+        signal,
+        encoding.as_str(),
+        compression,
+        "unavailable",
+        "timeout",
+        None,
+        OtlpHttpError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            4,
+            "OTLP request deadline exceeded; append was not acknowledged.",
+            encoding,
+        ),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reject_request(
     state: &AppState,
@@ -524,6 +570,8 @@ fn reject_request(
     error: OtlpHttpError,
 ) -> Response {
     let span = Span::current();
+    span.record("flaggo.otlp.encoding", encoding);
+    span.record("flaggo.otlp.compression", compression);
     span.record("flaggo.operation.outcome", outcome);
     span.record("flaggo.failure.category", failure_category);
     state.observability.record_request(
@@ -728,6 +776,14 @@ struct OtlpHttpError {
 }
 
 impl OtlpHttpError {
+    fn security_dimensions(&self) -> (&'static str, &'static str) {
+        match self.status {
+            StatusCode::SERVICE_UNAVAILABLE => ("unavailable", "dependency"),
+            StatusCode::NOT_FOUND => ("invalid", "not_found"),
+            _ => ("invalid", "validation"),
+        }
+    }
+
     const fn new(
         status: StatusCode,
         rpc_code: i32,
@@ -852,6 +908,7 @@ mod tests {
         append_behavior: AppendBehavior,
         append_started: Notify,
         batches: Mutex<Vec<NewRawOtlpBatch>>,
+        durable: Option<SqliteRawOtlpInbox>,
         block_append: bool,
         release_append: Notify,
     }
@@ -863,6 +920,7 @@ mod tests {
                 append_behavior,
                 append_started: Notify::new(),
                 batches: Mutex::new(Vec::new()),
+                durable: None,
                 block_append: false,
                 release_append: Notify::new(),
             })
@@ -874,6 +932,7 @@ mod tests {
                 append_behavior: AppendBehavior::Success,
                 append_started: Notify::new(),
                 batches: Mutex::new(Vec::new()),
+                durable: None,
                 block_append: true,
                 release_append: Notify::new(),
             })
@@ -927,6 +986,13 @@ mod tests {
             }
 
             let payload_length = batch.payload.len() as u64;
+            if let Some(inbox) = &self.durable {
+                let receipt = inbox.append(batch).await?;
+                if receipt.inbox_batch_id.get() == 1 {
+                    self.release_append.notified().await;
+                }
+                return Ok(receipt);
+            }
             let mut batches = self.batches.lock().expect("recorded batches lock");
             batches.push(batch);
             let batch_id =
@@ -1621,9 +1687,15 @@ mod tests {
 
     #[tokio::test]
     async fn deadline_includes_durable_append_without_acknowledging() {
-        let inbox = TestInbox::blocking();
+        let directory = tempfile::tempdir().unwrap();
+        let url = sqlite_url(&directory.path().join("inbox.db"));
+        let durable = SqliteRawOtlpInbox::connect(&url, RawOtlpInboxLimits::default())
+            .await
+            .unwrap();
+        let mut inbox = TestInbox::new(AppendBehavior::Success);
+        Arc::get_mut(&mut inbox).unwrap().durable = Some(durable.clone());
         let config = OtlpReceiverConfig::default()
-            .with_ingress_limits(64, std::time::Duration::from_millis(50), 1)
+            .with_ingress_limits(64, std::time::Duration::from_millis(500), 1)
             .unwrap();
         let response = send(
             inbox.clone(),
@@ -1642,6 +1714,201 @@ mod tests {
             OtlpWireEncoding::ProtobufJson,
         )
         .await;
+        assert_eq!(durable.inspect().await.unwrap().retained_batch_count, 1);
+        let retry = send(
+            inbox.clone(),
+            config,
+            "/v1/logs",
+            Some("application/json"),
+            None,
+            b"{}".to_vec(),
+        )
+        .await;
+        assert_success(retry, OtlpWireEncoding::ProtobufJson).await;
+        let rows = durable
+            .read_after(None, NonZeroU16::new(2).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].payload, rows[1].payload);
+        assert_ne!(rows[0].inbox_batch_id, rows[1].inbox_batch_id);
+        durable.close().await;
+    }
+
+    #[test]
+    fn deadline_does_not_release_an_outstanding_decode_permit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                let _ = wait.recv();
+            });
+            ready.await.unwrap();
+            let inbox = TestInbox::new(AppendBehavior::Success);
+            let app = test_router(
+                inbox.clone(),
+                OtlpReceiverConfig::default()
+                    .with_ingress_limits(64, std::time::Duration::from_millis(100), 1)
+                    .unwrap(),
+            );
+            let req = || request("/v1/logs", Some("application/json"), None, b"{}".to_vec());
+            assert_eq!(
+                app.clone().oneshot(req()).await.unwrap().status(),
+                StatusCode::GATEWAY_TIMEOUT
+            );
+            assert_eq!(
+                app.clone().oneshot(req()).await.unwrap().status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            release.send(()).unwrap();
+            worker.await.unwrap();
+            // A fence on the single blocking worker waits for the abandoned parser.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert_eq!(inbox.append_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(app.oneshot(req()).await.unwrap().status(), StatusCode::OK);
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exports_one_terminal_outcome_for_each_rejection() {
+        use crate::capture::{Collector, string};
+        use opentelemetry_proto::tonic::{
+            common::v1::KeyValue,
+            metrics::v1::{metric, number_data_point},
+        };
+        const CHILD: &str = "FLAGGO_TEST_OTLP_EXPORT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let obs = flaggo_service_observability::ServiceObservability::initialize(
+                crate::SERVICE_NAME,
+                crate::INSTRUMENTATION_SCOPE,
+                env!("CARGO_PKG_VERSION"),
+            )
+            .unwrap();
+            for (inbox, status) in [
+                (TestInbox::new(AppendBehavior::Hidden), 404),
+                (TestInbox::new(AppendBehavior::Limited), 429),
+                (TestInbox::blocking(), 504),
+            ] {
+                let response = send(
+                    inbox,
+                    OtlpReceiverConfig::default()
+                        .with_ingress_limits(64, std::time::Duration::from_millis(300), 1)
+                        .unwrap(),
+                    "/v1/logs",
+                    Some("application/json"),
+                    None,
+                    b"{}".to_vec(),
+                )
+                .await;
+                assert_eq!(response.status().as_u16(), status);
+            }
+            tokio::task::spawn_blocking(move || obs.shutdown())
+                .await
+                .unwrap()
+                .unwrap();
+            return;
+        }
+        // Isolate process-global exporters from parallel router tests.
+        let collector = Collector::start().await;
+        let endpoint = collector.endpoint.clone();
+        let child = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "receiver::tests::exports_one_terminal_outcome_for_each_rejection",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env_remove("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+                .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+                .env_remove("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
+                .env("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+                .env("OTEL_METRIC_EXPORT_INTERVAL", "60000")
+                .env("RUST_LOG", "info")
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(
+            child.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        {
+            let capture = collector.received.lock().unwrap();
+            let dimensions = |attrs: &[KeyValue]| {
+                for (key, value) in [
+                    ("flaggo.otlp.signal", "logs"),
+                    ("flaggo.otlp.encoding", "protobuf-json"),
+                    ("flaggo.otlp.compression", "identity"),
+                ] {
+                    assert_eq!(string(attrs, key).as_deref(), Some(value));
+                }
+                (
+                    string(attrs, "flaggo.operation.outcome").unwrap(),
+                    string(attrs, "flaggo.failure.category").unwrap(),
+                )
+            };
+            let spans = capture
+                .traces
+                .iter()
+                .flat_map(|x| &x.resource_spans)
+                .flat_map(|x| &x.scope_spans)
+                .flat_map(|x| &x.spans)
+                .filter(|s| s.name == "flaggo.otlp.append")
+                .map(|s| dimensions(&s.attributes))
+                .collect::<Vec<_>>();
+            let logs = capture
+                .logs
+                .iter()
+                .flat_map(|x| &x.resource_logs)
+                .flat_map(|x| &x.scope_logs)
+                .flat_map(|x| &x.log_records)
+                .filter(|r| {
+                    string(&r.attributes, "event.name").as_deref()
+                        == Some("flaggo.otlp.request.rejected")
+                })
+                .map(|r| dimensions(&r.attributes))
+                .collect();
+            let points = capture
+                .metrics
+                .iter()
+                .flat_map(|x| &x.resource_metrics)
+                .flat_map(|x| &x.scope_metrics)
+                .flat_map(|x| &x.metrics)
+                .filter(|m| m.name == "flaggo.otlp.requests")
+                .flat_map(|m| {
+                    let Some(metric::Data::Sum(sum)) = &m.data else {
+                        panic!("expected request counter")
+                    };
+                    &sum.data_points
+                })
+                .map(|p| {
+                    assert_eq!(p.value, Some(number_data_point::Value::AsInt(1)));
+                    dimensions(&p.attributes)
+                })
+                .collect();
+            for mut actual in [spans, logs, points] {
+                actual.sort();
+                assert_eq!(
+                    actual,
+                    [
+                        ("capacity_exhausted".into(), "capacity".into()),
+                        ("invalid".into(), "not_found".into()),
+                        ("unavailable".into(), "timeout".into())
+                    ]
+                );
+            }
+        }
+        collector.close().await;
     }
 
     #[tokio::test]

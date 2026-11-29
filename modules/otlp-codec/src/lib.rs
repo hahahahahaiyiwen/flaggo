@@ -66,11 +66,17 @@ impl OtlpExportRequest {
                     "Invalid browser record contract digest",
                 ));
             }
-            records.push(BrowserRecordBinding {
+            let binding = BrowserRecordBinding {
                 resource: ContractResourceId::new(scope.clone(), name.into())
                     .map_err(|_| OtlpDecodeError::new("Invalid browser record contract name"))?,
                 contract_digest: digest.into(),
-            });
+            };
+            if !binding.has_exact_identifiers() {
+                return Err(OtlpDecodeError::new(
+                    "Invalid exact browser record identifier",
+                ));
+            }
+            records.push(binding);
             Ok(())
         };
         match self {

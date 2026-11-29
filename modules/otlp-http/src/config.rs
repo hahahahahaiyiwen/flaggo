@@ -42,9 +42,12 @@ impl OtlpReceiverConfig {
     ) -> Result<Self, String> {
         if maximum_wire_bytes == 0
             || request_timeout.is_zero()
+            || std::time::Instant::now()
+                .checked_add(request_timeout)
+                .is_none()
             || !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&maximum_concurrent_requests)
         {
-            return Err("wire bytes and request timeout must be positive; concurrency must fit a positive semaphore permit count".into());
+            return Err("wire bytes and request timeout must be positive, the deadline must be representable, and concurrency must fit a positive semaphore permit count".into());
         }
         self.ingress = Some(IngressLimits {
             maximum_wire_bytes,
