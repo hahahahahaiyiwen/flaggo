@@ -27,7 +27,7 @@
           }
         },
         "contractDigest": { "$ref": "#/$defs/digest" },
-        "contractName": { "$ref": "#/$defs/identifier", "description": "Exact contract name used for browser-bound reads." },
+        "contractName": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z][A-Za-z0-9._-]*\\n?(?![\\s\\S])", "description": "Exact accepted contract name used for the query, including a historical terminal LF if present. Not a browser admission identifier." },
         "sources": {
           "type": "array",
           "minItems": 1,

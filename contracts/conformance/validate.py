@@ -1687,6 +1687,12 @@ def validate_evidence_corpora(registry: Registry, rep: Report) -> set[Path]:
     v1 = validator_for_ref("evidence-query-result-v1.schema.json", registry)
     v2 = validator_for_ref("evidence-query-result-v2.schema.json", registry)
     rep.check(v2.is_valid(current_result), "saved v2 evidence result violates its schema")
+    for name, valid in [("a" * 127 + "\n", True), ("a" * 128 + "\n", False),
+                        ("sample\n\n", False), ("sam\nple", False), ("sample\r\n", False)]:
+        artifact = {**current_result, "scope": {**current_result["scope"], "contractName": name}}
+        saved = json.loads(json.dumps(artifact))
+        rep.check(saved["scope"]["contractName"] == name and v2.is_valid(saved) == valid,
+                  f"saved v2 artifact disagrees with exact historical contract name {name!r}")
     rep.check(
         not v2.is_valid({**current_result, "scope": result["scope"]})
         and not v1.is_valid({**result, "scope": current_result["scope"]}),
