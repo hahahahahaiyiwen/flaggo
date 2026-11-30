@@ -44,6 +44,294 @@ const CONTRACT_DIGEST_TWO: &str =
     "sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
 #[tokio::test]
+async fn retained_non_exact_browser_name_is_diagnosed_and_checkpointed() {
+    let corpus = include_str!("../../../contracts/fixtures/browser-record-bindings-v1.json");
+    let fixture = Fixture::new().await;
+    let materializer = EvidenceMaterializer::new(
+        fixture.inbox.clone(),
+        fixture.store.clone(),
+        NonZeroU16::new(1).unwrap(),
+    )
+    .await
+    .unwrap();
+    let catalog = compile_catalog(CONTRACT_DIGEST_ONE, evidence_sources());
+    let original: serde_json::Value = serde_json::from_str(corpus).unwrap();
+    for (name, valid) in [("alpha\n".to_owned(), false), ("a".repeat(128), true)] {
+        let changed: serde_json::Value = serde_json::from_str(
+            &corpus.replace("\"demo.contract\"", &serde_json::to_string(&name).unwrap()),
+        )
+        .unwrap();
+        let payload = serde_json::to_vec(&changed["payload"]).unwrap();
+        let request = flaggo_otlp_codec::decode_export_request(
+            OtlpSignal::Traces,
+            OtlpWireEncoding::ProtobufJson,
+            &payload,
+        )
+        .unwrap();
+        assert_eq!(request.browser_record_targets().is_ok(), valid);
+        let envelope: flaggo_raw_otlp_inbox::OtlpAuthorizationEnvelope =
+            serde_json::from_value(changed["authorization"].clone()).unwrap();
+        assert_eq!(envelope.validate().is_ok(), valid);
+        let receipt = fixture
+            .inbox
+            .append(NewRawOtlpBatch::new(
+                OtlpSignal::Traces,
+                OtlpWireEncoding::ProtobufJson,
+                OtlpTransportCompression::Identity,
+                DEFAULT_OTLP_PROFILE_VERSION.parse().unwrap(),
+                payload,
+                if valid {
+                    envelope
+                } else {
+                    serde_json::from_value(original["authorization"].clone()).unwrap()
+                },
+            ))
+            .await
+            .unwrap();
+        if !valid {
+            // Recreate a previously accepted row without weakening append validation.
+            let pool = sqlx::SqlitePool::connect(&format!(
+                "sqlite://{}",
+                fixture._directory.path().join("telemetry.db").display()
+            ))
+            .await
+            .unwrap();
+            sqlx::query("UPDATE raw_otlp_inbox_batches SET authorization_json = ?")
+                .bind(changed["authorization"].to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+            let rows = fixture
+                .inbox
+                .read_after(None, NonZeroU16::new(1).unwrap())
+                .await
+                .unwrap();
+            let decoded = decode_batch(&rows[0]);
+            assert_eq!(decoded.candidate_count(), 0);
+            assert_eq!(decoded.diagnostics[0].code, "otlp.authorization_failed");
+        }
+        let committed = materializer.run_once(&catalog).await.unwrap();
+        assert_eq!(committed.observations_created, if valid { 3 } else { 0 });
+        assert_eq!(committed.diagnostics_created, u64::from(!valid));
+        assert_eq!(
+            materializer.inspect().await.unwrap().checkpoint_batch_id,
+            Some(receipt.inbox_batch_id.get())
+        );
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn ordered_browser_bindings_survive_replay_and_scoped_queries() {
+    use flaggo_evidence_store::EvidenceValue;
+    use flaggo_raw_otlp_inbox::{OtlpAuthorizationEnvelope, ReportedSource};
+    let corpus: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../contracts/fixtures/browser-record-bindings-v1.json"
+    ))
+    .unwrap();
+    let fixture = Fixture::new().await;
+    let materializer = EvidenceMaterializer::new(
+        fixture.inbox.clone(),
+        fixture.store.clone(),
+        NonZeroU16::new(10).unwrap(),
+    )
+    .await
+    .unwrap();
+    let catalog = compile_catalog(CONTRACT_DIGEST_ONE, evidence_sources());
+    let append = |payload, authorization| {
+        fixture.inbox.append(NewRawOtlpBatch::new(
+            OtlpSignal::Traces,
+            OtlpWireEncoding::ProtobufJson,
+            OtlpTransportCompression::Identity,
+            DEFAULT_OTLP_PROFILE_VERSION.parse().unwrap(),
+            payload,
+            authorization,
+        ))
+    };
+    for case in corpus["cases"].as_array().unwrap() {
+        let mut payload = corpus["payload"].clone();
+        if let Some(pointer) = case["removeRecordAttributesAt"].as_str() {
+            payload
+                .pointer_mut(pointer)
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .clear();
+        }
+        let payload = serde_json::to_vec(&payload).unwrap();
+        let request = flaggo_otlp_codec::decode_export_request(
+            OtlpSignal::Traces,
+            OtlpWireEncoding::ProtobufJson,
+            &payload,
+        )
+        .unwrap();
+        let targets = request.browser_record_targets();
+        assert_eq!(targets.is_ok(), case["receiverTargets"] == "valid");
+        let mut envelope = corpus["authorization"].clone();
+        envelope["source"]["records"] = case["recordIndexes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|index| {
+                corpus["authorization"]["source"]["records"][index.as_u64().unwrap() as usize]
+                    .clone()
+            })
+            .collect();
+        let envelope: OtlpAuthorizationEnvelope = serde_json::from_value(envelope).unwrap();
+        let expected = case["projectionCount"].as_u64().unwrap();
+        assert_eq!(
+            request.verify_authorization(&envelope).is_ok(),
+            expected != 0,
+            "{case}"
+        );
+        append(payload, envelope).await.unwrap();
+        let committed = materializer.run_once(&catalog).await.unwrap();
+        assert_eq!(committed.observations_created, expected, "{case}");
+        assert_eq!(committed.diagnostics_created, u64::from(expected == 0));
+    }
+
+    // Same native IDs, client claims and bytes: browser-first cannot suppress backend
+    // or promote historical telemetry. Same-class retries still deduplicate.
+    let payload = serde_json::to_vec(&corpus["payload"]).unwrap();
+    let backend = OtlpAuthorizationEnvelope::classified(
+        "fixture-backend".into(),
+        test_authorization().scopes().to_vec(),
+        ReportedSource::BackendReported,
+    )
+    .unwrap();
+    for envelope in [backend, test_authorization()] {
+        append(payload.clone(), envelope.clone()).await.unwrap();
+        append(payload.clone(), envelope).await.unwrap();
+        let committed = materializer.run_once(&catalog).await.unwrap();
+        assert_eq!(
+            (
+                committed.observations_created,
+                committed.duplicate_observations,
+                committed.conflicts_created
+            ),
+            (3, 3, 0)
+        );
+    }
+    let stored = fixture
+        .store
+        .list_observations(
+            &authority("local", "test-app", "test-env"),
+            NonZeroU16::new(20).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 9);
+    let mut browser_ids = std::collections::BTreeMap::new();
+    for row in &stored {
+        let obs = &row.observation;
+        if obs.origin.source_class() == "browser-reported" {
+            assert_eq!(obs.origin.bound_contract_name(), Some("demo.contract"));
+            let json = std::str::from_utf8(&obs.payload_json).unwrap();
+            let ordinal = if obs.source.signal == EvidenceSignal::Span {
+                assert!(!json.contains("event-A-only") && !json.contains("event-B-only"));
+                assert_eq!(obs.contract_digest.as_deref(), Some(CONTRACT_DIGEST_ONE));
+                0
+            } else {
+                assert_ne!(json.contains("event-A-only"), json.contains("event-B-only"));
+                let expected = if json.contains("event-A-only") {
+                    CONTRACT_DIGEST_ONE
+                } else {
+                    CONTRACT_DIGEST_TWO
+                };
+                assert_eq!(obs.contract_digest.as_deref(), Some(expected));
+                if expected == CONTRACT_DIGEST_ONE {
+                    1
+                } else {
+                    2
+                }
+            };
+            assert!(
+                browser_ids
+                    .insert(ordinal, obs.observation_id.clone())
+                    .is_none()
+            );
+        }
+    }
+    let url = format!(
+        "sqlite://{}",
+        fixture._directory.path().join("telemetry.db").display()
+    );
+    let reader = SqliteEvidenceAnalysisStore::connect(&url).await.unwrap();
+    for expected in corpus["expectedBrowserOrdinalsByExactScope"]
+        .as_array()
+        .unwrap()
+    {
+        let query_scope = EvidenceQueryScope {
+            authority: authority("local", "test-app", "test-env"),
+            contract_name: expected["contractName"].as_str().unwrap().into(),
+            contract_digest: expected["contractDigest"].as_str().unwrap().into(),
+            sources: [
+                (EvidenceSignal::Span, "demo.operation", None),
+                (
+                    EvidenceSignal::SpanEvent,
+                    "demo.event",
+                    Some("demo.operation"),
+                ),
+            ]
+            .into_iter()
+            .map(|(signal, name, parent)| EvidenceSourceSelector {
+                signal,
+                instrumentation_scope: "demo.traces".into(),
+                signal_name: name.into(),
+                metric_kind: None,
+                metric_unit: None,
+                parent_span_name: parent.map(str::to_owned),
+            })
+            .collect(),
+        };
+        let result = reader
+            .query(
+                &query_scope,
+                EvidenceQueryRequest {
+                    profile: reader.query_capabilities().profile.into(),
+                    sql: "SELECT source_class, observation_id FROM observations ORDER BY observation_sequence".into(),
+                    limits: EvidenceQueryLimits {
+                        max_rows: NonZeroU32::new(10).unwrap(),
+                        max_bytes: 4096,
+                        timeout: Duration::from_secs(5),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let mut visible = vec![];
+        let mut backend = 0;
+        let mut legacy = 0;
+        for row in result.rows {
+            let EvidenceValue::Text { value } = &row["source_class"] else {
+                panic!("missing class")
+            };
+            match value.as_str() {
+                "browser-reported" => visible.push(row["observation_id"].clone()),
+                "backend-reported" => backend += 1,
+                "legacy-unknown" => legacy += 1,
+                _ => panic!("unexpected source class"),
+            };
+        }
+        assert_eq!((backend, legacy), (3, 3));
+        assert_eq!(
+            visible,
+            expected["ordinals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|ordinal| EvidenceValue::Text {
+                    value: browser_ids[&ordinal.as_u64().unwrap()].clone()
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+    reader.close().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn materialized_numeric_attributes_support_sql_eligibility_without_casts() {
     let fixture = Fixture::new().await;
     let kv = |key: &str, value| KeyValue {
@@ -106,6 +394,7 @@ async fn materialized_numeric_attributes_support_sql_eligibility_without_casts()
         .await
         .unwrap();
     let scope = EvidenceQueryScope {
+        contract_name: "latency".into(),
         authority: authority("local", "test-app", "test-env"),
         contract_digest: CONTRACT_DIGEST_ONE.to_owned(),
         sources: vec![EvidenceSourceSelector {

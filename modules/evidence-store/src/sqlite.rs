@@ -19,7 +19,7 @@ use crate::{
 };
 
 const COMPONENT_NAME: &str = "evidence-store";
-const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CREATE_SCHEMA_VERSIONS: &str = "
@@ -82,6 +82,8 @@ const CREATE_OBSERVATIONS: &str = "
         protocol_kind TEXT NULL,
         decision_id TEXT NULL,
         contract_digest TEXT NULL,
+        source_class TEXT NOT NULL DEFAULT 'legacy-unknown',
+        bound_contract_name TEXT NULL,
         payload_json BLOB NOT NULL,
         materializer_version TEXT NOT NULL,
         decoder_version TEXT NOT NULL,
@@ -203,6 +205,20 @@ impl SqliteEvidenceStore {
     }
 
     pub async fn migrate_v4_to_v5(database_url: &str) -> Result<bool, EvidenceStoreError> {
+        Self::migrate(database_url, 4, CREATE_PROJECTION_CLAIM).await
+    }
+
+    pub async fn migrate_v5_to_v6(database_url: &str) -> Result<bool, EvidenceStoreError> {
+        Self::migrate(database_url, 5,
+            "ALTER TABLE evidence_observations ADD COLUMN source_class TEXT NOT NULL DEFAULT 'legacy-unknown';
+             ALTER TABLE evidence_observations ADD COLUMN bound_contract_name TEXT NULL;").await
+    }
+
+    async fn migrate(
+        database_url: &str,
+        from: i64,
+        statements: &'static str,
+    ) -> Result<bool, EvidenceStoreError> {
         let options = SqliteConnectOptions::from_str(database_url)
             .map_err(EvidenceStoreError::unavailable)?
             .create_if_missing(false)
@@ -225,22 +241,22 @@ impl SqliteEvidenceStore {
             .fetch_one(&mut *transaction)
             .await
             .map_err(EvidenceStoreError::unavailable)?;
-            if found == SCHEMA_VERSION {
+            if found == from + 1 {
                 return Ok(false);
             }
-            if found != 4 {
+            if found != from {
                 return Err(EvidenceStoreError::UnsupportedSchemaVersion {
                     component: COMPONENT_NAME,
                     found,
-                    expected: SCHEMA_VERSION,
+                    expected: from,
                 });
             }
-            sqlx::raw_sql(CREATE_PROJECTION_CLAIM)
+            sqlx::raw_sql(statements)
                 .execute(&mut *transaction)
                 .await
                 .map_err(EvidenceStoreError::unavailable)?;
             sqlx::query("UPDATE flaggo_schema_versions SET version = ? WHERE component = ?")
-                .bind(SCHEMA_VERSION)
+                .bind(from + 1)
                 .bind(COMPONENT_NAME)
                 .execute(&mut *transaction)
                 .await
@@ -664,6 +680,7 @@ impl EvidenceStore for SqliteEvidenceStore {
 
             let inserted = sqlx::query(
                 "INSERT INTO evidence_observations(
+                    source_class, bound_contract_name,
                     observation_id,
                     logical_source_id,
                     content_digest,
@@ -689,9 +706,11 @@ impl EvidenceStore for SqliteEvidenceStore {
                     routing_version,
                     created_at_unix_ms
                  )
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(observation_id) DO NOTHING",
             )
+            .bind(observation.origin.source_class())
+            .bind(observation.origin.bound_contract_name())
             .bind(&observation.observation_id)
             .bind(&observation.logical_source_id)
             .bind(&observation.content_digest)
@@ -840,6 +859,7 @@ impl EvidenceStore for SqliteEvidenceStore {
     ) -> Result<Vec<StoredEvidenceObservation>, EvidenceStoreError> {
         let rows = sqlx::query(
             "SELECT observation_id,
+                    source_class, bound_contract_name,
                     logical_source_id,
                     content_digest,
                     tenant,
@@ -889,6 +909,7 @@ async fn verify_existing_observation(
 ) -> Result<(), EvidenceStoreError> {
     let row = sqlx::query(
         "SELECT observation_id,
+                source_class, bound_contract_name,
                 logical_source_id,
                 content_digest,
                 tenant,
@@ -949,6 +970,24 @@ fn decode_observation(row: &SqliteRow) -> Result<StoredEvidenceObservation, Evid
         .try_get("observed_at_unix_nano")
         .map_err(EvidenceStoreError::unavailable)?;
     let observation = EvidenceObservation {
+        origin: match (
+            row.try_get::<String, _>("source_class")
+                .map_err(EvidenceStoreError::unavailable)?
+                .as_str(),
+            row.try_get("bound_contract_name")
+                .map_err(EvidenceStoreError::unavailable)?,
+        ) {
+            ("legacy-unknown", None) => crate::ObservationOrigin::LegacyUnknown,
+            ("backend-reported", None) => crate::ObservationOrigin::BackendReported,
+            ("browser-reported", Some(contract_name)) => {
+                crate::ObservationOrigin::BrowserReported { contract_name }
+            }
+            _ => {
+                return Err(EvidenceStoreError::CorruptData(
+                    "invalid evidence origin".into(),
+                ));
+            }
+        },
         observation_id: row
             .try_get("observation_id")
             .map_err(EvidenceStoreError::unavailable)?,

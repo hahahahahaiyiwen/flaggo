@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use flaggo_evidence_store::EvidenceSignal;
 use flaggo_otlp_codec::{OtlpExportRequest, decode_export_request};
-use flaggo_raw_otlp_inbox::RawOtlpInboxBatch;
+use flaggo_raw_otlp_inbox::{RawOtlpInboxBatch, ReportedSource};
 use opentelemetry_proto::tonic::{
     collector::{
         logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest,
@@ -67,10 +67,14 @@ pub fn decode_batch(batch: &RawOtlpInboxBatch) -> DecodedBatch {
             }],
         };
     }
+    let browser = matches!(
+        batch.authorization.as_ref().and_then(|env| env.source()),
+        Some(ReportedSource::BrowserReported { .. })
+    );
     match request {
         OtlpExportRequest::Logs(request) => decompose_logs(request, batch.received_at),
         OtlpExportRequest::Metrics(request) => decompose_metrics(request, batch.received_at),
-        OtlpExportRequest::Traces(request) => decompose_traces(request, batch.received_at),
+        OtlpExportRequest::Traces(request) => decompose_traces(request, batch.received_at, browser),
     }
 }
 
@@ -160,6 +164,7 @@ fn decompose_metrics(
 fn decompose_traces(
     request: ExportTraceServiceRequest,
     received_at: DateTime<Utc>,
+    browser: bool,
 ) -> DecodedBatch {
     let mut decoded = DecodedBatch::default();
     for resource_spans in request.resource_spans {
@@ -192,7 +197,7 @@ fn decompose_traces(
                     scope_schema_url: scope_spans.schema_url.clone(),
                     signal_attributes: span.attributes.clone(),
                     parent_span_name: None,
-                    payload: span_json(&span),
+                    payload: span_json(&span, !browser),
                     identity: span_identity.clone(),
                     identity_is_content_derived: false,
                 });
@@ -224,7 +229,7 @@ fn decompose_traces(
                         payload: json!({
                             "event": span_event_json(event),
                             "eventIndex": event_index.to_string(),
-                            "parentSpan": span_json(&span)
+                            "parentSpan": if browser { span_identity.clone() } else { span_json(&span, true) }
                         }),
                         identity: json!({
                             "eventName": event.name,
@@ -472,14 +477,14 @@ fn log_record_json(record: &LogRecord) -> Value {
     })
 }
 
-fn span_json(value: &Span) -> Value {
+fn span_json(value: &Span, include_events: bool) -> Value {
     json!({
         "attributes": attributes_json(&value.attributes),
         "droppedAttributesCount": value.dropped_attributes_count,
         "droppedEventsCount": value.dropped_events_count,
         "droppedLinksCount": value.dropped_links_count,
         "endTimeUnixNano": value.end_time_unix_nano.to_string(),
-        "events": value.events.iter().map(span_event_json).collect::<Vec<_>>(),
+        "events": if include_events { value.events.iter().map(span_event_json).collect::<Vec<_>>() } else { vec![] },
         "flags": value.flags,
         "kind": value.kind,
         "links": value.links.iter().map(span_link_json).collect::<Vec<_>>(),
@@ -697,7 +702,7 @@ mod tests {
         changed.name = "changed".to_owned();
         changed.attributes.clear();
 
-        let decoded = decompose_traces(trace_request(vec![first, changed]), Utc::now());
+        let decoded = decompose_traces(trace_request(vec![first, changed]), Utc::now(), false);
 
         assert_eq!(decoded.candidates.len(), 2);
         assert_eq!(
@@ -732,7 +737,7 @@ mod tests {
             ..Default::default()
         };
 
-        let decoded = decompose_traces(trace_request(vec![span]), Utc::now());
+        let decoded = decompose_traces(trace_request(vec![span]), Utc::now(), false);
 
         assert_eq!(decoded.candidates.len(), 5);
         assert_eq!(

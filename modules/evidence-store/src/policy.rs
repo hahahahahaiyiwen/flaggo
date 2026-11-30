@@ -159,6 +159,13 @@ fn validate_versions(versions: &MaterializerVersions) -> Result<(), EvidenceStor
 }
 
 pub fn validate_observation(observation: &EvidenceObservation) -> Result<(), EvidenceStoreError> {
+    if let Some(name) = observation.origin.bound_contract_name()
+        && (!crate::is_authority_identifier(name) || observation.contract_digest.is_none())
+    {
+        return Err(EvidenceStoreError::InvalidWrite(
+            "browser evidence requires an exact contract name and digest".into(),
+        ));
+    }
     for (name, digest) in [
         ("observation ID", &observation.observation_id),
         ("logical source ID", &observation.logical_source_id),

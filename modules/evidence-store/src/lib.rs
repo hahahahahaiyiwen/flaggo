@@ -117,7 +117,7 @@ pub struct ForwardMaterializationKey {
     pub versions: MaterializerVersions,
 }
 
-pub const PROJECTION_CAPABILITY: &str = "flaggo.evidence.projection/v2";
+pub const PROJECTION_CAPABILITY: &str = "flaggo.evidence.projection/v3";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProjectionClaim {
@@ -132,7 +132,35 @@ pub struct StoredContractCatalog {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ObservationOrigin {
+    LegacyUnknown,
+    BackendReported,
+    /// Authority and exact digest are carried on the enclosing observation.
+    BrowserReported {
+        contract_name: String,
+    },
+}
+
+impl ObservationOrigin {
+    pub fn source_class(&self) -> &'static str {
+        match self {
+            Self::LegacyUnknown => "legacy-unknown",
+            Self::BackendReported => "backend-reported",
+            Self::BrowserReported { .. } => "browser-reported",
+        }
+    }
+
+    pub fn bound_contract_name(&self) -> Option<&str> {
+        match self {
+            Self::BrowserReported { contract_name } => Some(contract_name),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EvidenceObservation {
+    pub origin: ObservationOrigin,
     pub observation_id: String,
     pub logical_source_id: String,
     pub content_digest: String,
@@ -267,10 +295,5 @@ pub trait EvidenceStore: Send + Sync {
 }
 
 fn is_authority_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value.as_bytes()[0].is_ascii_alphabetic()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    flaggo_contract::validation::is_exact_identifier(value)
 }

@@ -42,6 +42,11 @@ pub fn is_decision_name(value: &str) -> bool {
     identifier(value, true)
 }
 
+/// Evidence bindings match the whole identifier, without the legacy final-LF exception.
+pub fn is_exact_identifier(value: &str) -> bool {
+    value.len() <= 128 && !value.ends_with('\n') && is_decision_name(value)
+}
+
 fn identifier(value: &str, punctuation: bool) -> bool {
     if !(1..=128).contains(&value.encode_utf16().count()) {
         return false;

@@ -30,7 +30,7 @@ use crate::{
 };
 
 const COMPONENT_NAME: &str = "evidence-store";
-const SCHEMA_VERSION: i64 = 5;
+use crate::sqlite::SCHEMA_VERSION;
 const RELATIONS: &[EvidenceRelation] = &[EvidenceRelation {
     name: "observations",
     columns: &[
@@ -50,6 +50,8 @@ const RELATIONS: &[EvidenceRelation] = &[EvidenceRelation {
         relation_column("decision_id", "TEXT"),
         relation_column("contract_digest", "TEXT"),
         relation_column("payload_json", "TEXT"),
+        relation_column("source_class", "TEXT"),
+        relation_column("bound_contract_name", "TEXT"),
     ],
 }];
 
@@ -214,7 +216,7 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
                        protocol_kind,
                        decision_id,
                        contract_digest,
-                       CAST(payload_json AS TEXT) AS payload_json
+                       CAST(payload_json AS TEXT) AS payload_json, source_class, bound_contract_name
                 FROM evidence_observations
                 WHERE tenant = ",
         );
@@ -226,7 +228,9 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
             .push_bind(&scope.authority.environment)
             .push(" AND (contract_digest IS NULL OR contract_digest = ")
             .push_bind(&scope.contract_digest)
-            .push(") AND (");
+            .push(") AND (source_class IN ('legacy-unknown','backend-reported') OR (source_class = 'browser-reported' AND bound_contract_name = ")
+            .push_bind(&scope.contract_name)
+            .push(" AND contract_digest IS NOT NULL)) AND (");
         for (index, source) in scope.sources.iter().enumerate() {
             if index > 0 {
                 builder.push(" OR ");
@@ -346,6 +350,13 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
 }
 
 fn validate_scope(scope: &EvidenceQueryScope) -> Result<(), EvidenceStoreError> {
+    // Query the exact accepted contract name, including the historical final-LF
+    // spelling. Browser bindings have a stricter admission rule; never trim here.
+    if !flaggo_contract::validation::is_decision_name(&scope.contract_name) {
+        return Err(EvidenceStoreError::InvalidQuery(
+            "invalid contract name".into(),
+        ));
+    }
     if scope.sources.is_empty() {
         return Err(EvidenceStoreError::InvalidQuery(
             "at least one contract evidence source is required".to_owned(),

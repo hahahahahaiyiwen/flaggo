@@ -12,6 +12,11 @@ upgrade.
 The shared implementation lives in `flaggo-evidence-materialization` without
 SQLite dependencies. This app supplies local adapters and process lifecycle.
 
+Existing schema-5 evidence databases require `--migrate-v5-to-v6` before opening
+with this worker. No replay or reclassification is performed. See
+[receiver-attested evidence](../../modules/evidence-store/README.md#receiver-attested-evidence)
+for exact browser record binding, class-specific identity and query semantics.
+
 The canonical cross-app lifecycle is documented in
 [Application boundaries and lifecycle](../../docs/design/architecture/APP_BOUNDARIES.md).
 
@@ -87,12 +92,14 @@ exits when it observes a fence conflict.
 This is ordered ownership replacement, not a time-expiring distributed lease.
 No worker-clock assumption, hosted lease duration or automatic failover policy
 is introduced. Schema 5 adds ownership metadata without rewriting observations,
-catalog bytes or checkpoints. With writers stopped, migrate an existing schema-4
-database explicitly:
+catalog bytes or checkpoints. Schema 6 adds source class and bound contract name;
+existing observations remain legacy-unknown without a bound name, rehash or replay.
+Stop writers, back up the database, then run each migration from its source version:
 
 ```powershell
 $env:FLAGGO_DATABASE_URL = "<existing SQLite URL>"
 cargo run -p flaggo-evidence-materializer -- --migrate-v4-to-v5
+cargo run -p flaggo-evidence-materializer -- --migrate-v5-to-v6
 ```
 
 ## Execution model

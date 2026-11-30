@@ -2,7 +2,7 @@
 
 `validate.py` performs the offline executable-contract gate:
 
-- validates all nine Draft 2020-12 schemas;
+- validates the versioned Draft 2020-12 schemas;
 - parses both OpenAPI 3.1 documents and resolves local references;
 - requires every fixture to be indexed exactly once;
 - checks fixture methods, paths, statuses, and secured-operation coverage;

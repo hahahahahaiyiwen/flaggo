@@ -232,8 +232,10 @@ fn evidence_page_size(description: &Value) -> Result<u32, AnalysisError> {
 
 fn decode_query_page(mut result: Value) -> Result<Value, AnalysisError> {
     use flaggo_evidence_store::{EVIDENCE_RESULT_FORMAT, EVIDENCE_VALUE_FORMAT, EvidenceValue};
-    if result["resultFormat"] != EVIDENCE_RESULT_FORMAT
-        || result["valueFormat"] != EVIDENCE_VALUE_FORMAT
+    if !matches!(
+        result["resultFormat"].as_str(),
+        Some("flaggo.evidence.query-result/v1" | EVIDENCE_RESULT_FORMAT)
+    ) || result["valueFormat"] != EVIDENCE_VALUE_FORMAT
     {
         return Err(AnalysisError::Evidence(
             "unsupported saved evidence result/value format".to_owned(),

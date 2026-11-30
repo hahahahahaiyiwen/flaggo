@@ -398,7 +398,7 @@ impl SqliteRawOtlpInbox {
                 let value: crate::OtlpAuthorizationEnvelope = serde_json::from_str(&json)
                     .map_err(|_| corrupt("invalid authorization envelope JSON"))?;
                 value
-                    .validate()
+                    .validate_retained_shape()
                     .map_err(|_| corrupt("invalid authorization envelope"))?;
                 Ok::<_, RawOtlpInboxError>(value)
             })

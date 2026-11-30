@@ -26,6 +26,99 @@ async fn claim(writer: &SqliteEvidenceStore) -> flaggo_evidence_store::Projectio
 }
 
 #[tokio::test]
+async fn retained_contract_name_with_final_lf_keeps_live_evidence_access_without_aliasing() {
+    use flaggo_contract::{
+        ContractResourceId, DecisionContract, digests::contract_digest, strict_json,
+    };
+    use flaggo_contract_store::SqliteContractVersionStore;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("existing.db");
+    let url = sqlite_url(&path);
+    let contracts = SqliteContractVersionStore::open(&path, None).await.unwrap();
+    contracts.initialize(None).await.unwrap();
+    let contract: DecisionContract = serde_json::from_value(serde_json::json!({
+        "authority": {"tenant":"local","application":"worker","environment":"test"},
+        "name":"sample\n","expression_syntax":"flaggo.cel/v1",
+        "attributes":[], "result":{"schema":{"type":"integer"},"default":1}
+    }))
+    .unwrap();
+    let id = ContractResourceId::try_from(&contract).unwrap();
+    let key = id.resource_key().unwrap();
+    let digest = contract_digest(&contract, None).unwrap();
+    // Fixture an existing immutable version, not a new publication via today's writer.
+    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    sqlx::query("INSERT INTO decision_contract_resources VALUES (?, ?, 'local', 'worker', 'test')")
+        .bind(&key)
+        .bind(&id.name)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO decision_contract_versions VALUES (?, ?, '2026-03-01T10:00:00.0000000+00:00', ?)")
+        .bind(&key).bind(&digest).bind(strict_json::serialize(&contract).unwrap()).execute(&pool).await.unwrap();
+    pool.close().await;
+    contracts.close().await;
+    let contracts = SqliteContractVersionStore::open(&path, None).await.unwrap();
+    let retained = contracts.get(&id, &digest, None).await.unwrap().unwrap();
+    let mut trimmed = id.clone();
+    trimmed.name = "sample".into();
+    assert!(
+        contracts
+            .get(&trimmed, &digest, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let writer = SqliteEvidenceStore::connect(&url).await.unwrap();
+    for (n, origin) in [
+        (1, flaggo_evidence_store::ObservationOrigin::LegacyUnknown),
+        (
+            2,
+            flaggo_evidence_store::ObservationOrigin::BrowserReported {
+                contract_name: trimmed.name,
+            },
+        ),
+    ] {
+        let mut row = observation(&n.to_string(), 100, 1);
+        row.origin = origin;
+        row.contract_digest = Some(digest.clone());
+        writer
+            .commit(
+                claim(&writer).await,
+                writer.forward_checkpoint().await.unwrap(),
+                commit(n, row),
+            )
+            .await
+            .unwrap();
+    }
+    let reader = SqliteEvidenceAnalysisStore::connect(&url).await.unwrap();
+    let result = reader
+        .query(
+            &EvidenceQueryScope {
+                contract_name: retained.contract.name,
+                contract_digest: retained.contract_digest,
+                ..scope()
+            },
+            EvidenceQueryRequest {
+                profile: SQLITE_EVIDENCE_QUERY_CAPABILITIES.profile.into(),
+                sql: "SELECT source_class FROM observations".into(),
+                limits: limits(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(
+        result.rows[0]["source_class"],
+        EvidenceValue::Text {
+            value: "legacy-unknown".into()
+        }
+    );
+    reader.close().await;
+    writer.close().await;
+    contracts.close().await;
+}
+
+#[tokio::test]
 async fn ingestion_and_materialization_commit_during_an_analysis_snapshot() {
     let directory = tempfile::tempdir().expect("temporary shared database");
     let database_url = sqlite_url(&directory.path().join("flaggo.db"));
@@ -322,7 +415,7 @@ async fn supports_bounded_aggregate_analysis_with_named_ctes() {
     assert!(capabilities.functions.contains(&"avg"));
     assert!(capabilities.features.contains(&"grouping"));
     assert_eq!(capabilities.relations[0].name, "observations");
-    assert_eq!(capabilities.relations[0].columns.len(), 16);
+    assert_eq!(capabilities.relations[0].columns.len(), 18);
     assert_eq!(
         serde_json::to_value(capabilities.relations[0].columns[0]).unwrap(),
         serde_json::json!({"name": "observation_sequence", "providerType": "INTEGER", "kind":"int64", "nullable":null})
@@ -752,6 +845,7 @@ fn limits() -> EvidenceQueryLimits {
 
 fn scope() -> EvidenceQueryScope {
     EvidenceQueryScope {
+        contract_name: "sample".into(),
         authority: authority(),
         contract_digest: digest(b"contract"),
         sources: vec![EvidenceSourceSelector {
@@ -783,6 +877,7 @@ fn observation(key: &str, observed_at_unix_nano: u64, value: i64) -> EvidenceObs
     let payload =
         serde_json::to_vec(&serde_json::json!({ "value": value })).expect("observation JSON");
     EvidenceObservation {
+        origin: flaggo_evidence_store::ObservationOrigin::LegacyUnknown,
         observation_id: digest(format!("observation:{key}").as_bytes()),
         logical_source_id: digest(format!("logical:{key}").as_bytes()),
         content_digest: digest(&payload),

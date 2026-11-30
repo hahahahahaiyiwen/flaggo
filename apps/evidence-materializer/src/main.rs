@@ -26,9 +26,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!("Evidence ownership schema migrated; observations and checkpoints are unchanged.");
         return Ok(());
     }
+    if arguments == ["--migrate-v5-to-v6"] {
+        SqliteEvidenceStore::migrate_v5_to_v6(&std::env::var("FLAGGO_DATABASE_URL")?).await?;
+        println!("Existing evidence retains its identity and is classified as legacy-unknown.");
+        return Ok(());
+    }
     if !arguments.is_empty() {
         return Err(std::io::Error::other(
-            "Usage: flaggo-evidence-materializer [--migrate-v4-to-v5]",
+            "Usage: flaggo-evidence-materializer [--migrate-v4-to-v5 | --migrate-v5-to-v6]",
         )
         .into());
     }

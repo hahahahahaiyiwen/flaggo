@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     error::Error,
     num::{NonZeroU16, NonZeroU64},
     str::FromStr,
@@ -7,7 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use flaggo_contract::ResourceScope;
+use flaggo_contract::{ContractResourceId, ResourceScope, digests::is_sha256_digest};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -21,6 +22,22 @@ pub const DEFAULT_MAX_RETAINED_PAYLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 pub const DEFAULT_HARD_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 pub const DEFAULT_OTLP_PROFILE_VERSION: &str = "2.0.0";
 pub const OTLP_AUTHORIZATION_PROFILE: &str = "flaggo.otlp.authorization/v1";
+pub const CLASSIFIED_OTLP_AUTHORIZATION_PROFILE: &str = "flaggo.otlp.authorization/v2";
+
+/// One receiver-authorized exact version, in OTLP decomposition order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserRecordBinding {
+    pub resource: ContractResourceId,
+    pub contract_digest: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "class", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ReportedSource {
+    BackendReported,
+    BrowserReported { records: Vec<BrowserRecordBinding> },
+}
 
 /// Trusted ingress metadata committed atomically with the unchanged OTLP bytes.
 /// Resource attributes alone are never evidence of producer authorization.
@@ -30,6 +47,8 @@ pub struct OtlpAuthorizationEnvelope {
     profile: String,
     producer: String,
     scopes: Vec<ResourceScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<ReportedSource>,
 }
 
 impl OtlpAuthorizationEnvelope {
@@ -43,18 +62,67 @@ impl OtlpAuthorizationEnvelope {
             profile: OTLP_AUTHORIZATION_PROFILE.into(),
             producer,
             scopes,
+            source: None,
         };
         envelope.validate()?;
         Ok(envelope)
     }
 
+    /// Only call with receiver-owned facts, never OTLP attributes or request headers.
+    pub fn classified(
+        producer: String,
+        scopes: Vec<ResourceScope>,
+        source: ReportedSource,
+    ) -> Result<Self, InvalidAuthorization> {
+        let mut envelope = Self::new(producer, scopes)?;
+        envelope.profile = CLASSIFIED_OTLP_AUTHORIZATION_PROFILE.into();
+        envelope.source = Some(source);
+        envelope.validate()?;
+        Ok(envelope)
+    }
+
+    pub fn source(&self) -> Option<&ReportedSource> {
+        self.source.as_ref()
+    }
+
     pub fn validate(&self) -> Result<(), InvalidAuthorization> {
-        if self.profile != OTLP_AUTHORIZATION_PROFILE
+        self.validate_retained_shape()?;
+        if let Some(ReportedSource::BrowserReported { records }) = &self.source
+            && records
+                .iter()
+                .any(|binding| !binding.has_exact_identifiers())
+        {
+            return Err(InvalidAuthorization);
+        }
+        Ok(())
+    }
+
+    /// Validate stored envelope structure when reading an existing row. This
+    /// preserves historical bindings for a checkpointable replay diagnostic;
+    /// it does not authorize admission or projection. Use `validate` on append
+    /// and verify the binding against the decoded record evidence on replay.
+    pub fn validate_retained_shape(&self) -> Result<(), InvalidAuthorization> {
+        let expected_profile = if self.source.is_some() {
+            CLASSIFIED_OTLP_AUTHORIZATION_PROFILE
+        } else {
+            OTLP_AUTHORIZATION_PROFILE
+        };
+        if self.profile != expected_profile
             || self.producer.trim().is_empty()
             || self.producer.chars().any(char::is_control)
             || self.scopes.iter().any(|scope| scope.validate().is_err())
         {
             return Err(InvalidAuthorization);
+        }
+        if let Some(ReportedSource::BrowserReported { records }) = &self.source {
+            let scopes: HashSet<_> = self.scopes.iter().collect();
+            if records.iter().any(|binding| {
+                binding.resource.resource_key().is_err()
+                    || !scopes.contains(&binding.resource.scope)
+                    || !is_sha256_digest(&binding.contract_digest)
+            }) {
+                return Err(InvalidAuthorization);
+            }
         }
         Ok(())
     }
@@ -70,6 +138,20 @@ impl OtlpAuthorizationEnvelope {
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[error("Invalid or unsupported OTLP authorization envelope")]
 pub struct InvalidAuthorization;
+
+impl BrowserRecordBinding {
+    pub fn has_exact_identifiers(&self) -> bool {
+        let scope = &self.resource.scope;
+        [
+            &self.resource.name,
+            &scope.tenant,
+            &scope.application,
+            &scope.environment,
+        ]
+        .into_iter()
+        .all(|value| flaggo_contract::validation::is_exact_identifier(value))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum OtlpSignal {
@@ -377,6 +459,15 @@ pub enum InboxCapacityResource {
 
 #[derive(Debug, Error)]
 pub enum RawOtlpInboxError {
+    /// Atomic append authorization failed; do not disclose the target.
+    #[error("append target is hidden")]
+    AuthorizationHidden,
+    #[error("append admission is temporarily limited")]
+    AdmissionLimited {
+        retry_after_seconds: std::num::NonZeroU32,
+    },
+    #[error("batch exceeds the permanent per-request admission limit")]
+    PayloadTooLarge,
     #[error(transparent)]
     InvalidAuthorization(#[from] InvalidAuthorization),
     #[error(
@@ -446,4 +537,40 @@ pub trait RawOtlpInbox: Send + Sync {
 #[async_trait]
 pub trait RawOtlpInboxRetention: Send + Sync {
     async fn enforce_retention(&self) -> Result<RawOtlpInboxRetentionResult, RawOtlpInboxError>;
+}
+
+#[cfg(test)]
+mod envelope_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_membership_preserves_retained_order_repeats_and_exact_scope() {
+        let binding = |environment: &str| BrowserRecordBinding {
+            resource: ContractResourceId::new(
+                ResourceScope::new("tenant".into(), "app".into(), environment.into()).unwrap(),
+                "contract".into(),
+            )
+            .unwrap(),
+            contract_digest: format!("sha256:{}", "a".repeat(64)),
+        };
+        let a = binding("Prod");
+        let b = binding("prod");
+        let records = vec![a.clone(), b.clone(), a.clone()];
+        let mut envelope = OtlpAuthorizationEnvelope::classified(
+            "producer".into(),
+            vec![a.resource.scope.clone(), b.resource.scope.clone()],
+            ReportedSource::BrowserReported { records },
+        )
+        .unwrap();
+        // Deserialization does not canonicalize a retained envelope's vectors.
+        envelope.scopes = vec![b.resource.scope.clone(), b.resource.scope, a.resource.scope];
+        let retained = envelope.clone();
+        envelope.validate().unwrap();
+        assert_eq!(envelope, retained);
+        envelope.scopes.pop();
+        assert_eq!(
+            envelope.validate_retained_shape(),
+            Err(InvalidAuthorization)
+        );
+    }
 }

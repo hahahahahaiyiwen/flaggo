@@ -47,6 +47,7 @@ SCHEMA_FILES = [
     "service-observability-profile-v1.schema.json",
     "evidence-value-v1.schema.json",
     "evidence-query-result-v1.schema.json",
+    "evidence-query-result-v2.schema.json",
 ]
 OPENAPI_FILES = [
     "flaggo-runtime-v4.yaml",
@@ -1643,7 +1644,29 @@ def validate_v3_identities(fixtures: list[dict], rep: Report) -> None:
 def validate_evidence_corpora(registry: Registry, rep: Report) -> set[Path]:
     scalar_path = FIXTURES_DIR / "evidence-value-v1.json"
     result_path = FIXTURES_DIR / "evidence-query-result-v1.json"
+    current_result_path = FIXTURES_DIR / "evidence-query-result-v2.json"
     query_path = FIXTURES_DIR / "evidence-query-sqlite-v1.json"
+    browser_path = FIXTURES_DIR / "browser-record-bindings-v1.json"
+    browser = load_json(browser_path)
+    rep.check(
+        browser["profile"] == "flaggo.browser-record-bindings-conformance/v1"
+        and browser["signal"] == "traces"
+        and browser["authorization"]["source"]["class"] == "browser-reported",
+        "ordered browser binding corpus must exercise classified traces",
+    )
+    expected_cases = {
+        "span-A-event-A-event-B": ([0, 1, 2], "valid", 3),
+        "missing-event-binding": ([0, 2], "valid", 0),
+        "swapped-events-same-count": ([0, 2, 1], "valid", 0),
+        "parent-bound-event-unbound": ([0, 1, 2], "invalid", 0),
+    }
+    rep.check(
+        len(browser["cases"]) == len(expected_cases) and {
+            case["name"]: (case["recordIndexes"], case["receiverTargets"], case["projectionCount"])
+            for case in browser["cases"]
+        } == expected_cases,
+        "browser binding corpus must cover ordered, missing, swapped, and unbound event cases",
+    )
     scalar = load_json(scalar_path)
     validator = validator_for_ref("evidence-value-v1.schema.json", registry)
     for cell in scalar["valid"]:
@@ -1660,8 +1683,23 @@ def validate_evidence_corpora(registry: Registry, rep: Report) -> set[Path]:
         else:
             rep.fail(f"invalid lexical JSON cell accepted: {cell}")
     result = load_json(result_path)
+    current_result = load_json(current_result_path)
+    v1 = validator_for_ref("evidence-query-result-v1.schema.json", registry)
+    v2 = validator_for_ref("evidence-query-result-v2.schema.json", registry)
+    rep.check(v2.is_valid(current_result), "saved v2 evidence result violates its schema")
+    for name, valid in [("a" * 127 + "\n", True), ("a" * 128 + "\n", False),
+                        ("sample\n\n", False), ("sam\nple", False), ("sample\r\n", False)]:
+        artifact = {**current_result, "scope": {**current_result["scope"], "contractName": name}}
+        saved = json.loads(json.dumps(artifact))
+        rep.check(saved["scope"]["contractName"] == name and v2.is_valid(saved) == valid,
+                  f"saved v2 artifact disagrees with exact historical contract name {name!r}")
     rep.check(
-        validator_for_ref("evidence-query-result-v1.schema.json", registry).is_valid(result),
+        not v2.is_valid({**current_result, "scope": result["scope"]})
+        and not v1.is_valid({**result, "scope": current_result["scope"]}),
+        "exact scope names must be required in v2 and absent in v1",
+    )
+    rep.check(
+        v1.is_valid(result),
         "saved canonical evidence result violates its versioned schema",
     )
     rep.check(
@@ -1688,7 +1726,7 @@ def validate_evidence_corpora(registry: Registry, rep: Report) -> set[Path]:
         for row in case["expect"].get("rows", []):
             for cell in row.values():
                 rep.check(validator.is_valid(cell), f"query corpus {case['name']} has an invalid canonical cell")
-    return {path.resolve() for path in (scalar_path, result_path, query_path)}
+    return {path.resolve() for path in (scalar_path, result_path, current_result_path, query_path, browser_path)}
 
 
 def main() -> int:

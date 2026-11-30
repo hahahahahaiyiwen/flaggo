@@ -525,6 +525,7 @@ fn evidence_scope(contract: &AnalysisContract) -> Result<EvidenceQueryScope, Ana
         });
     }
     Ok(EvidenceQueryScope {
+        contract_name: contract.name.clone(),
         authority,
         contract_digest: contract.contract_digest.clone(),
         sources,
@@ -881,6 +882,8 @@ mod tests {
             .await
             .unwrap();
         let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["resultFormat"], "flaggo.evidence.query-result/v2");
+        assert_eq!(saved["scope"]["contractName"], "checkout.delay");
         assert_eq!(
             saved["rows"][0]["count"],
             json!({"kind":"int64","value":"3"})
@@ -1667,6 +1670,7 @@ print(json.dumps({"venv": sys.prefix != sys.base_prefix,
                     observations: vec![EvidenceObservationWrite {
                         candidate_ordinal: 0,
                         observation: EvidenceObservation {
+                            origin: flaggo_evidence_store::ObservationOrigin::LegacyUnknown,
                             observation_id: sha256_digest(b"late-observation"),
                             logical_source_id: sha256_digest(b"late-source"),
                             content_digest: sha256_digest(b"{}"),
