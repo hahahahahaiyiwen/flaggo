@@ -1,81 +1,114 @@
 # Flaggo manifesto
 
-## Why Flaggo exists
+## AI and software
 
-Software increasingly uses AI to write, review, test, and ship code, yet many
-runtime choices remain scattered across branches, fixed thresholds, remote
-configuration, and manually operated control loops.
+At development time, **AI writes code**. It helps developers turn an idea
+into an implementation faster. But AI-generated code is still subject to the
+software development and deployment cycle.
 
-Flaggo explores a better primitive for selected runtime decisions:
+At runtime, **AI calls code**. An agent can choose a tool, call it to
+perform a task, and use the result to decide what to do next.
 
-> Given an exact `DecisionContract`, one complete `RuntimeInput`, and the
-> immutable `DecisionExecutable` active for that contract version, what
-> deterministic contract-valid result should the application receive now?
+And increasingly, **code calls AI**. An application can ask a model to
+classify a support ticket or predict which orders need review.
 
-The application still owns execution. Product and platform teams define the
-decision interface and intent. Flaggo makes delegated decisions explicit,
-versioned, deterministic online, observable after application, and capable of
-gaining an asynchronous evidence-driven learning loop.
+Smaller, faster models make it practical to call AI more often at runtime.
+Specialized models like [Jev](https://docs.typesafe.ai/concepts/system-one)
+also give applications a more predictable response format: typed answers
+and probabilities instead of free-form text.
 
-## Implementation principles
+Consider a worker that processes jobs from a queue. To decide how many
+jobs to run at once, it could ask a model at runtime:
 
-1. **Build the smallest complete end-to-end slice.** Prove contract
-   acceptance, default executable activation, runtime evaluation, applied
-   exposure, and correlated outcome before expanding the platform.
-2. **Use cohesive boundaries.** Contract Service owns immutable contract
-   versions and executable activation. Decision Service owns stateless runtime
-   evaluation. The SDK owns complete input construction and decision-receipt
-   telemetry; the application owns result application and ordinary telemetry.
-   Evidence ingestion, materialization, and learning remain asynchronous.
-3. **Keep runtime behavior explicit and bounded.** Attribute and result schemas
-   define the interface; immutable executables define deterministic behavior.
-   Runtime never invokes generation or analysis.
-4. **Add contracts only where boundaries require them.** Public APIs,
-   cross-process behavior, persisted stores, and lifecycle concurrency need
-   explicit contracts. Internal helpers do not become components by default.
-5. **Preserve authority and accountability.** Authenticated scope, immutable
-   contract and executable identities, validated candidates, and atomic
-   activation are non-negotiable. Generation alone never grants runtime
-   authority.
-6. **Define failure and fallback explicitly.** Do not use broad catches,
-   silent defaults, success-shaped errors, or ambiguous authority. Contract
-   no-match behavior and SDK-local failure fallback are different concerns.
-7. **Remove obsolete paths.** Update callers and delete superseded contracts
-   and documentation instead of adding compatibility layers or parallel
-   names.
-8. **Test meaningful boundaries.** Cover expected outcomes, failures,
-   concurrency, persistence, activation replacement, and real service/store
-   seams.
-
-## Product boundary
-
-Online evaluation remains deterministic, bounded, and tied to an exact
-contract digest:
-
-```text
-RuntimeActivation[contractDigest]
-  -> immutable DecisionExecutable
-
-DecisionExecutable + complete RuntimeInput
-  -> RuntimeDecision
+```typescript
+const concurrency = await model.predict(context);
 ```
 
-Longer-running analysis belongs in an asynchronous pipeline:
+Here, every read becomes a model inference. Specialized models may be a
+good fit for some use cases, but not all.
 
-```text
-DecisionContract + correlated evidence
-  -> bounded CandidateExecutable
-  -> candidate validation
-  -> atomic activation
-  -> deterministic Decision Service evaluation
+**So, what are the alternatives?**
+
+## From code to configuration
+
+Start with a limit written directly into the application:
+
+```typescript
+const concurrency = 16;
 ```
 
-The initial learning policy uses `mode: auto-activation`: Contract Service
-discovers a valid admitted candidate on its paced activation scan and attempts
-one atomic current-fenced transition. Runtime still reads only the activation
-mapping; it never discovers the latest generated artifact.
+To change the limit, a developer edits the code and redeploys the worker.
 
-Not every branch should become a decision call, and not every decision needs
-AI. Flaggo is for contextual, high-change decisions where an explicit
-versioned contract and observable activation boundary are better than
-hard-coded logic plus manual operations.
+Move the value into local configuration:
+
+```typescript
+const concurrency = config.get("concurrency");
+```
+
+Now the same code can run with different limits. If the worker reads its
+configuration only at startup, changing the value still requires a restart.
+
+Move it into remote configuration that the worker refreshes while it runs:
+
+```typescript
+const concurrency = remoteConfig.get("concurrency");
+```
+
+The team can now change the limit independently of the worker's release
+cycle. No code change, restart, or application deployment is required.
+
+That separation is the starting point for Flaggo. Once a team can change
+the value at any time, **how does it know when to change it, and what to
+change it to?**
+
+## How configuration decisions are made today
+
+Configuration decisions often follow a **data-driven feedback loop**.
+Teams use telemetry to decide what to change, then measure the outcome
+to guide their next decision.
+
+For example, when the queue grows, the team might raise the concurrency
+limit, then check whether more jobs finish successfully without an
+increase in downstream errors.
+
+## Closing the loop
+
+With Flaggo, developers define the goal and the limits. For the worker,
+the goal is to finish more jobs per minute without exceeding the downstream
+error budget.
+
+AI analyzes past decisions and their outcomes in the background. Instead
+of suggesting a new fixed limit, it might propose a rule: raise the limit
+from 16 to 32 only when the queue is growing and the downstream service
+has capacity.
+
+```yaml
+rules:
+  - name: increase-concurrency
+    when:
+      expression: attributes.queue_growing && attributes.downstream_has_capacity
+    return:
+      value: 32
+```
+
+Once the rule is validated and activated, the worker can use it without
+a redeploy. In TypeScript pseudocode:
+
+```typescript
+const concurrency = await flaggo.decide("concurrency", context);
+```
+
+Flaggo evaluates the rule without calling a model. The same rule and
+inputs always yield the same limit. The worker decides whether to apply
+it and reports the outcome, giving AI new evidence for the next proposal.
+
+## Why Flaggo
+
+**Software should be able to learn from experience without sacrificing
+the predictability of code.**
+
+We want developers to spend less time tuning individual values and more
+time defining what success looks like and which limits must hold.
+
+With Flaggo, AI helps improve the rules between decisions. Code evaluates
+them at runtime.
