@@ -45,8 +45,8 @@ Validation computes a digest without writing. An idempotent deploy publishes the
 accepted version, bootstrap executable/activation and current pointer atomically;
 new versions are ready with a generated default, not accepted into a runtime gap.
 Contract Service alone owns contracts, executables and activation. It recompiles
-submitted rules and fences Candidate admission on current digest and live workspace
-ownership, including retries. An exact authorized retry returns the original admission
+submitted rules and checks the current digest atomically with Candidate admission,
+including retries. An exact current retry returns the original admission
 with its current lifecycle; it does not reopen it. A separate activation (manual or
 paced worker) checks currentness and expected state versions before replacing the
 active executable; a conflict leaves authority unchanged. See the [lifecycle implementation](../modules/contract-application/src/lifecycle.rs),
@@ -136,7 +136,7 @@ previous agent's authority.
 | Coordinator polls; no eligible work, claim busy, or cadence not due | No new agent work. Eligibility starts at acceptance plus the evaluation interval. Reconcile any existing terminal journal before scheduling. |
 | Due contract with evidence sources; or open cycle for the same digest | Live claimant opens an `Active` cycle with a contract snapshot or resumes the existing cycle. Reserve bounded attempt/time allowance before launching a fresh agent session; recover a sealed proposal first. |
 | Attempt hands off; recoverable provider/tool failure, timeout or interrupted shutdown | Cycle stays open. Record a committed handoff or attempt failure as applicable. A new attempt resumes durable work, not the previous session. Attempt failure is not terminal `Failure`. |
-| Agent proposes nonempty rules for the current digest | Seal rules, manifest digest and original attempt provenance. Submit to Contract Service with **current** attempt/epoch ownership. Persist the matching `CandidateRecord` receipt. After interruption reuse the receipt or resubmit the same sealed proposal under the live claim before starting another agent. Never regenerate it to resolve an uncertain submission. |
+| Agent proposes nonempty rules for the current digest | Seal rules, manifest digest and original attempt provenance. Submit to Contract Service against the digest read at analysis start. Persist the matching `CandidateRecord` receipt. After interruption reuse the receipt or resubmit the same sealed proposal under the live claim before starting another agent. Never regenerate it to resolve an uncertain submission. |
 | Successful proposal with matching receipt and still-current digest | Terminal `Candidate` records that receipt. Contract Service's admission created or identified an executable, not an activation promise. Async Analysis does not modify the immutable accepted contract. |
 | Still current; analysis supports retaining the executable / evidence is insufficient | Terminal `NoChange` / `NoCandidate` respectively, each with a reason and no successful proposal. Neither changes runtime authority. |
 | Agent returns terminal failure or cycle allowance exhausted | Terminal `Failure` with a reason. No new active executable follows from that outcome. |

@@ -49,7 +49,6 @@ pub fn contract() -> DecisionContract {
 fn candidate(cycle: &str, value: u32) -> AnalysisCandidateSubmission {
     strict_json::deserialize(&serde_json::to_vec(&json!({
         "rules": [{"name": "learned", "when": {"expression": "true"}, "return": {"value": value}}],
-        "ownership": {"attemptId": "attempt-1", "epoch": "1"},
         "provenance": {
             "workspaceId": format!("sha256:{}", "a".repeat(64)),
             "cycleId": cycle, "attemptId": "attempt-1",

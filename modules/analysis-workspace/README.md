@@ -20,7 +20,7 @@ a required journal layout or distributed protocol:
 | Handoff | `HandoffRecord`, `plan_handoff` (optional append and pointer advance), binding/artifact validation and `workflow_handoff` |
 | Execution | Existing request/receipt types, reservation and completion planners and receipt identity validation |
 | Attempts | `CycleBudget`, `AttemptReservation`, reservation/settlement planners and `AttemptFailure` |
-| Ownership | `ClaimRecord`, `CycleAccess`, `AdmissionIdentity`, claim epoch and admission owner/cycle/proposal predicates; `StoredCycle::superseding` |
+| Ownership | `ClaimRecord`, `CycleAccess`, claim epoch validation and `StoredCycle::superseding` |
 
 Adapters supply the allocated cycle ID and time. Reconcile an existing terminal
 outcome before scheduling or resuming; an identical completion keeps the journal's
@@ -45,11 +45,9 @@ rebuilt manifest digest to match and retains the original proposal attempt.
 The adapter must verify live ownership, current cycle, writable/sealed state and
 artifact scope/byte integrity as appropriate **before** applying plans. Protect
 authoritative reads and persistence with its transaction/CAS and lifetime fence.
-`CycleAccess` and admission predicates only examine supplied facts; they do not
-grant ownership. Admission uses the live claim's attempt/epoch separately from
-the sealed proposal's original attempt, requires the active current cycle and no
-terminal marker, and rejects superseding cycles. Retain admission protection
-through the consuming transaction.
+`CycleAccess` examines supplied facts; it does not grant ownership.
+The original sealed proposal survives claim replacement. A replacement
+resubmits that proposal unchanged, without sending lease credentials.
 
 Metadata-free handoffs never advance the pointer; retries check predecessor and
 content and cannot roll back newer workflow state. An existing pending execution
@@ -85,16 +83,9 @@ full resource identity and monotonic epochs. Immutable artifact handles,
 conditional handoff publication and `flaggo.execution/v1` reservations/receipts
 support recovery without replaying uncertain side effects.
 
-The local provider also implements `AdmissionFence`. Its OS mutation gate
-coordinates claim/cycle transitions with the Contract Service SQLite admission
-commit. Both apps must share `FLAGGO_ANALYSIS_WORKSPACE_ROOT`. This local proof
-does not qualify distributed lease expiry, cross-host storage or hosted execution.
-
 Successfully acquired local file locks use an explicitly unlocking RAII guard,
 not close-only release: on Linux, a concurrent fork can retain the same locked
 open-file description until exec or exit, even with close-on-exec enabled.
-Authority guards remain held for their existing mutation scope; admission guards
-remain held through the owning transaction, including caller cancellation.
 Lifetime claims, legacy-binding locks and successful idle-claim probes use the
 same guard. Contention remains nonblocking, with no sleeps or retries. Explicit
 claim release propagates unlock errors after revoking local capabilities;
@@ -102,7 +93,7 @@ drop-time unlock failures are logged.
 
 Regression tests retain the real Rust-locked descriptor in a synchronized
 Rust test subprocess to deterministically extend that inheritance window. They
-check close-only contention, guard release/unwinding, admission exclusion and
+check close-only contention, guard release/unwinding and
 claim recovery while the child remains alive. The ignored subprocess fixture is
 invoked by those tests, not skipped coverage. Windows execution is not Linux
 qualification; neither identifies a particular CI process-spawn interleaving.

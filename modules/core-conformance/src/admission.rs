@@ -1,4 +1,4 @@
-//! Candidate admission ownership outcomes, independent of host paths and stores.
+//! Recover a sealed proposal independently of the current Analysis lease.
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
@@ -9,7 +9,7 @@ use flaggo_contract_application::ContractLifecycle;
 use flaggo_executable_store::ContractAuthority;
 use serde_json::{Value, json};
 
-pub const FIXTURE_REVISION: &str = "flaggo.admission-conformance/v1";
+pub const FIXTURE_REVISION: &str = "flaggo.admission-conformance/v2";
 
 pub struct PreparedCandidate {
     pub lease: Arc<dyn WorkspaceLease>,
@@ -67,7 +67,6 @@ pub async fn prepare_candidate(
         .unwrap();
     let submission = serde_json::from_value(json!({
         "rules": proposal.rules,
-        "ownership": lease.claim_token().candidate_ownership(),
         "provenance": {
             "workspaceId": lease.workspace_id(),
             "cycleId": cycle.cycle.cycle_id,
@@ -84,7 +83,7 @@ pub async fn prepare_candidate(
     }
 }
 
-pub async fn c04_c10_fenced_admission(
+pub async fn c04_c10_admission_recovery(
     authority: Arc<dyn ContractAuthority>,
     independent_authority: Arc<dyn ContractAuthority>,
     provider: Arc<dyn WorkspaceProvider>,
@@ -103,32 +102,16 @@ pub async fn c04_c10_fenced_admission(
     .await;
     let digest = &prepared.contract.contract_digest;
     prepared.lease.release().await.unwrap();
-    let stale = prepared.submission.clone();
-    assert_eq!(
-        independent
-            .submit(&resource, digest, stale.clone())
-            .await
-            .unwrap_err()
-            .problem()
-            .status,
-        409
-    );
-
+    let resumed = prepared.submission;
+    let (admitted, created) = independent
+        .submit(&resource, digest, resumed.clone())
+        .await
+        .unwrap();
+    assert!(created);
     let replacement = provider
         .claim(&resource, "replacement-owner")
         .await
         .unwrap();
-    let mut resumed = stale.clone();
-    resumed.ownership = replacement.claim_token().candidate_ownership();
-    assert_eq!(
-        independent
-            .submit(&resource, digest, resumed.clone())
-            .await
-            .unwrap_err()
-            .problem()
-            .status,
-        409
-    );
     let PrepareCycleResult::Ready(cycle) = replacement
         .prepare_cycle(
             &prepared.contract,
@@ -142,39 +125,13 @@ pub async fn c04_c10_fenced_admission(
         panic!("expected recovery")
     };
     assert!(cycle.cycle.resumed);
-    assert_eq!(cycle.cycle.cycle_id, stale.provenance.cycle_id);
-    let (admitted, created) = independent
-        .submit(&resource, digest, resumed.clone())
-        .await
-        .unwrap();
-    assert!(created);
-    assert_eq!(
-        service
-            .submit(&resource, digest, stale)
-            .await
-            .unwrap_err()
-            .problem()
-            .status,
-        409
-    );
+    assert_eq!(cycle.cycle.cycle_id, resumed.provenance.cycle_id);
     let (retry, created) = service
         .submit(&resource, digest, resumed.clone())
         .await
         .unwrap();
     assert!(!created);
     assert_eq!(retry.executable_digest, admitted.executable_digest);
-    let mut wrong_owner = resumed.clone();
-    wrong_owner.ownership.attempt_id = "original-owner".into();
-    assert_eq!(
-        service
-            .submit(&resource, digest, wrong_owner)
-            .await
-            .unwrap_err()
-            .problem()
-            .status,
-        409
-    );
-
     let record = CandidateRecord {
         contract_name: resource.name.clone(),
         contract_digest: digest.clone(),
@@ -196,15 +153,8 @@ pub async fn c04_c10_fenced_admission(
         )
         .await
         .unwrap();
-    // Closed-cycle retries must not bypass ownership through the existing receipt.
-    assert_eq!(
-        service
-            .submit(&resource, digest, resumed)
-            .await
-            .unwrap_err()
-            .problem()
-            .status,
-        409
-    );
+    let (closed_retry, created) = service.submit(&resource, digest, resumed).await.unwrap();
+    assert!(!created);
+    assert_eq!(closed_retry.executable_digest, retry.executable_digest);
     replacement.release().await.unwrap();
 }

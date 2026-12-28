@@ -7,7 +7,7 @@ use flaggo_analysis_domain::{
 };
 use flaggo_analysis_workspace::{
     ExecutionRequest, ExecutionReservation, ExecutionState, HandoffPublication, WorkspaceArtifact,
-    WorkspaceClaim, policy::*, sha256_digest,
+    policy::*, sha256_digest,
 };
 use flaggo_contract::ResourceScope;
 use serde_json::json;
@@ -593,120 +593,13 @@ fn budget_rejects_configuration_changes_underflow_zero_and_overflow() {
 }
 
 #[test]
-fn admission_separates_live_owner_from_sealed_proposal_provenance() {
-    let contract = contract();
-    let resource = contract.resource().unwrap();
-    let cycle = cycle();
-    let claim = WorkspaceClaim {
-        resource: resource.clone(),
-        workspace_id: "workspace".into(),
-        attempt_id: "replacement".into(),
-        epoch: 2,
-    };
+fn claim_epoch_rejects_stale_workspace_access() {
     let record = ClaimRecord {
         schema_version: 1,
         epoch: 2,
         attempt_id: "replacement".into(),
         claimed_at: now(),
-        active: true,
-        cycle_id: Some("cycle".into()),
     };
-    let identity = AdmissionIdentity {
-        resource: &resource,
-        workspace_id: "workspace",
-        cycle_id: "cycle",
-        contract_digest: &contract.contract_digest,
-        attempt_id: "original",
-        analysis_manifest_digest: LEGACY_DIGEST,
-    };
-    let proposal = plan_proposal(None, "original", json!([]), LEGACY_MANIFEST).unwrap();
-    assert!(admission_owner_matches(
-        &record,
-        &claim.candidate_ownership(),
-        "cycle"
-    ));
-    assert!(admission_proposal_matches(&identity, &proposal));
-    assert!(
-        admission_cycle_matches(
-            &identity,
-            &resource,
-            "workspace",
-            Some("cycle"),
-            &cycle,
-            &contract,
-            false
-        )
-        .unwrap()
-    );
-    let superseding = cycle.superseding(Some("new"));
-    assert_eq!(superseding.replacement_digest.as_deref(), Some("new"));
-    assert!(
-        !admission_cycle_matches(
-            &identity,
-            &resource,
-            "workspace",
-            Some("cycle"),
-            &superseding,
-            &contract,
-            false
-        )
-        .unwrap()
-    );
-    assert!(
-        !admission_cycle_matches(
-            &identity,
-            &resource,
-            "workspace",
-            Some("cycle"),
-            &cycle,
-            &contract,
-            true
-        )
-        .unwrap()
-    );
-    assert!(
-        !admission_cycle_matches(
-            &identity,
-            &resource,
-            "workspace",
-            None,
-            &cycle,
-            &contract,
-            false
-        )
-        .unwrap()
-    );
-    let mut wrong_resource = resource.clone();
-    wrong_resource.scope.tenant = "other".into();
-    assert!(
-        !admission_cycle_matches(
-            &identity,
-            &wrong_resource,
-            "workspace",
-            Some("cycle"),
-            &cycle,
-            &contract,
-            false
-        )
-        .unwrap()
-    );
-    let other = plan_proposal(None, "replacement", json!([]), LEGACY_MANIFEST).unwrap();
-    assert!(!admission_proposal_matches(&identity, &other));
-    for mutate in 0..5 {
-        let mut stale = record.clone();
-        match mutate {
-            0 => stale.active = false,
-            1 => stale.epoch = 1,
-            2 => stale.attempt_id = "original".into(),
-            3 => stale.cycle_id = None,
-            _ => stale.schema_version = 0,
-        }
-        assert!(!admission_owner_matches(
-            &stale,
-            &claim.candidate_ownership(),
-            "cycle"
-        ));
-    }
     validate_claim_epoch(&record, 2).unwrap();
     assert!(validate_claim_epoch(&record, 1).is_err());
 }

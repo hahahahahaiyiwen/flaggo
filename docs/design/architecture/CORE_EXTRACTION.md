@@ -29,7 +29,7 @@ revisions recorded below.
 | `flaggo-evidence-materialization` | Shared decode, routing, identity and forward projection over inbox/store ports; no SQLite dependency |
 | `flaggo-evidence-store` and `flaggo-raw-otlp-inbox`, without default features | Evidence/query and durable inbox contracts without SQLx or SQLite query-parser dependencies; existing local adapters remain defaults |
 
-`ContractAuthority` v3 uses an explicit validated
+`ContractAuthority` v4 uses an explicit validated
 tenant/application/environment/name resource identity. Reads and mutations
 must share one authority domain. `publish_ready` commits resource ownership,
 immutable contract and bootstrap artifacts, activation and management current
@@ -38,22 +38,13 @@ transaction as artifact/provenance insertion. Candidate/active state-token
 activation and automatic resolution retain their existing semantic outcomes.
 Integer exhaustion fails rather than wrapping lifecycle tokens.
 
-Candidate submissions carry `ownership: { attemptId, epoch }` separately from
-sealed provenance. The epoch is canonical decimal text, not a JSON number.
-Recovery uses the new owner's claim while retaining the original proposal's
-attempt and manifest. Admission validates current ownership and the authorized
-active cycle even for an already admitted candidate.
-
-Local Contract Service injects the workspace provider as `AdmissionFence`.
-An OS-backed mutation gate excludes claim replacement, acknowledged release
-and cycle closure through the SQLite admission commit. The provider verifies
-resource binding, live lifetime lock, epoch, current cycle, contract digest and
-sealed proposal identity. Request cancellation does not drop the gate while
-SQLx finishes a queued commit. A missing fence fails closed; standalone adapters
-must supply equivalent coordination, not a preflight-only check. Both local
-processes must use the same `FLAGGO_ANALYSIS_WORKSPACE_ROOT` (default
-`flaggo-analysis-workspaces`). This is local coordination, not distributed
-lease expiry or cross-host filesystem qualification.
+Analysis reads the current version, works against its digest and submits
+rules with the original sealed provenance to that version's Candidate route.
+Only Analysis manages workspace claims and recovery. Contract neither receives
+the current owner's epoch nor opens the workspace. A delayed proposal can
+still be admitted after lease loss if the contract digest is current.
+Stale digests and conflicting proposals return 409. Identical current retries
+return the existing result without reopening the Candidate.
 
 SQLite shares the existing persistence and integrity routines inside those
 transactions; the app no longer sequences separate writes or uses a
@@ -310,11 +301,11 @@ abandoned. New workspaces use the `flaggo.workspace/v2` full-resource hash domai
 | Public HTTP and SDK | Management/runtime **v4**, explicit full scope; deployment schema v3 retains manifest v2 and requires runtime configuration v2 |
 | Expression/canonical identity | `flaggo.cel/v1`; unchanged contract/executable digest algorithms and fixtures |
 | SQLite schemas | Contract **4**, executable **6**, evidence **6**, raw inbox **2**; explicit authority/inbox/evidence migrations, no reset |
-| Authority capability | `flaggo.authority/v3`: full-scope atomic ready publication/fenced current admission, scoped catalog/pagination and activation/read contracts |
+| Authority capability | `flaggo.authority/v4`: full-scope atomic ready publication/fenced current admission, scoped catalog/pagination and activation/read contracts |
 | Shared authority policy | `flaggo.authority.policy/v1`: SQLx-free transition plans and persisted-artifact validation; `flaggo.authority-policy-conformance/v1` corpus and adapter parity |
 | Security capability | `flaggo.security.resource/v1`, independently injected policy; retained OTLP authorization v1 (unclassified) or v2 (trusted source and exact browser record bindings) |
 | OTLP profile | `flaggo.otlp-http` **2.0.0**; standard OTLP payloads/endpoints, whole-batch authorization, explicitly local numeric defaults |
-| Reusable fixture revision | `flaggo.authority-conformance/v3` (C07 namespace and C03-C05), `flaggo.admission-conformance/v1` (C04/C10 ownership/recovery), `flaggo.evidence-conformance/v3` (local C08/C09/C11 plus projection fencing outcomes) |
+| Reusable fixture revision | `flaggo.authority-conformance/v3` (C07 namespace and C03-C05), `flaggo.admission-conformance/v2` (C04/C10 digest admission/recovery), `flaggo.evidence-conformance/v3` (local C08/C09/C11 plus projection fencing outcomes) |
 | Canonical/runtime corpus | `flaggo.canonical-conformance/v1`, `flaggo.runtime-conformance/v1`; shared canonical/evaluator cases and injectable exact-reader/cache/failure scenarios |
 | Projection capability | `flaggo.evidence.projection/v3`, explicit ordered claim replacement, atomic epoch/checkpoint preconditions, [receiver-attested source isolation](../../../modules/evidence-store/README.md#receiver-attested-evidence) |
 | Evidence query | Explicit `flaggo.evidence.sqlite/v1` selection and `flaggo.evidence.query-result/v2` exact-scope saved artifacts; historical v1 remains readable. Provider SQL semantics are labelled, not arbitrary-SQL portable |
@@ -353,12 +344,9 @@ readers: changing management current cannot select a different exact version,
 scope mismatches fail, outages never use cached activation, and persisted
 corruption fails on both cached and fresh runtimes.
 
-Run `admission::c04_c10_fenced_admission` with independent authority clients
-and a workflow provider coordinated with admission authority. It checks
-released/replaced ownership, recovery without provenance relabelling, exact
-retry reconciliation and closed-cycle rejection. The local adapter additionally
-tests cancellation while SQLite is blocked: ownership release cannot succeed
-until the in-flight admission finishes.
+Run `admission::c04_c10_admission_recovery` with independent authority clients
+and a separate workspace provider. It checks admission after release, retry
+under a new claim without relabelling provenance, and retry after cycle closure.
 
 Implement `WorkspaceFixture` with independently constructed providers over
 shared clean storage. Run `c10_c12_fenced_publication` for claim exclusion,
@@ -411,11 +399,11 @@ artifacts and cannot inherit their diagnostics or deployment identities.
 | Gate | Actual state |
 | --- | --- |
 | C01-C02 | Shared canonical/evaluator corpus and reusable exact-runtime fixture implemented; real SQLite current-pointer/cache/outage/corruption scenarios pass. Pinned consumer executes canonical/evaluation parity; other adapters must run the same corpus |
-| C03-C05 | Reusable local publication/failure/admission/activation outcomes implemented; store ABA/rollback coverage retained; candidate ownership gate additionally checked while SQL is blocked/caller cancelled. Actual distributed barrier/failure qualification remains phase 3 |
+| C03-C05 | Reusable local publication/failure/admission/activation outcomes implemented; store ABA/rollback coverage retained. Actual distributed barrier/failure qualification remains phase 3 |
 | C06 | Local injected-reader behavior only; multi-host acknowledgement/outage qualification remains phase 3 |
 | C07 | Scoped v4 keys/routes/SDK/artifacts, injected authentication and local migration implemented; namespace, security denial/no-write and migration preservation/rollback tests pass. Private identity adapter qualification remains later |
 | C08-C09 | Reusable durable append, fenced atomic projection/checkpoint, retry/dedup/conflict outcomes and authorized whole-batch envelope implemented; replay rejects missing/mismatched authorization. Actual distributed qualification remains later |
-| C10 | Local workspace/projection epochs and authority-verified admission implemented; reusable recovery and real local commit-exclusion/cancellation checks pass. Multi-host expiry/skew qualification remains later |
+| C10 | Local workspace/projection epochs protect their own writes. Candidate retry recovery is independent of workspace ownership. Multi-host expiry/skew qualification remains later |
 | C11 | Explicit result/profile selection, canonical cells, scope/read/limit/artifact metadata and Python/agent consumers integrated. Shared twelve-category SQLite profile corpus runs under two scopes; local deadline/cancellation and reuse checked. Actual second-provider qualification remains later |
 | C12 | Path-free execution provider, immutable conditional publication, durable receipts and reusable recovery scenarios implemented; hosted isolation and cross-host execution qualification remain later |
 | C13-C14 | Hosted isolation, operational envelope, migration/restore/data-lifecycle qualification remain later gates; no numeric policy inferred |
@@ -428,7 +416,7 @@ artifacts and cannot inherit their diagnostics or deployment identities.
 | Shared application/domain logic and explicit capabilities | Management/runtime/OTLP HTTP, analysis coordinator/tools and evidence materialization are public libraries; local apps compose SQLite, workspace and execution adapters |
 | Local behavior and deliberate compatibility changes | Scoped v4/schema migrations are explicit; complete Rust, SDK/wire and deterministic real-host closed-loop gates pass |
 | Reusable adapter conformance | Canonical/runtime, publication/admission/activation, scoped evidence/query and workflow/execution recovery scenarios exported by `flaggo-core-conformance`; provider fault controls stay in fixtures |
-| Portable workspace/execution with retained local safety | Path-free handles, conditional artifacts, revocable epochs, cancellation-safe admission coordination and durable execution receipts; local trusted execution remains explicit |
+| Portable workspace/execution with retained local safety | Path-free handles, conditional artifacts, revocable epochs, sealed proposal recovery and durable execution receipts; local trusted execution remains explicit |
 | Separately pinned consumer | Local `caab95c7623fafbe8c5fcdfb25f2d324085ca80d` and public remote `3a49467692aa282769b83459fe5741a536eb6429` build independently with 20 uniformly pinned public crates and no SQLite/app dependency |
 | Contributor guidance | This guide, `CONTRIBUTING.md`, module READMEs and `tools/core-consumer/README.md` document ownership, adapter invariants and focused checks |
 | Revision/API/schema/capability record | Compatibility table above and consumer `result.json` bind the exact implemented revisions; hosted-only qualification is not implied |
@@ -473,15 +461,9 @@ At that publication milestone no PR, merge, issue closure or cloud deployment
 had been performed.
 
 ### Pull request review
-
-[PR #95](https://github.com/hahahahahaiyiwen/flaggo/pull/95) includes the approved
-#93 architecture gate and this implementation. Review reproduced and corrected
-a local admission race: marking a cycle as superseding must hold the same
-cross-process authority gate as cycle closure and ownership release. The
-blocked-SQL/caller-cancellation regression now proves supersession cannot
-acknowledge before admission finishes, and that admission retries fail after
-supersession acknowledges. The regression failed before the fix and passes
-after it; local workspace tests and focused strict Clippy also pass.
+[PR #95](https://github.com/hahahahahaiyiwen/flaggo/pull/95) originally
+coordinated workspace transitions with SQL admission. #108 removes that
+cross-service guarantee; workspace exclusion applies to Analysis writes only.
 
 Linux CI additionally exposed a nanosecond-clock admission response mismatch.
 New admissions now return the same persisted 100-nanosecond timestamp as
