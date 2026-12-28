@@ -114,7 +114,15 @@ impl Checker<'_> {
                     },
                     cost: Some(2),
                     minimum_cost: 2,
-                    size: if kind.sized() { None } else { Some(1) },
+                    size: match kind {
+                        // maxLength counts Unicode scalars; static cost counts UTF-16 units.
+                        Kind::String => self.schemas[&select.field]
+                            .max_length
+                            .and_then(|length| usize::try_from(length).ok())
+                            .map(|length| length * 2),
+                        Kind::List | Kind::Map => None,
+                        _ => Some(1),
+                    },
                 }
             }
             Expr::Call(call) if call.target.is_none() => {

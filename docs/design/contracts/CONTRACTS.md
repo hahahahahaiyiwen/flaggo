@@ -395,7 +395,10 @@ reflection, dynamic function registration, and access outside the
 check against `result.schema`.
 
 An expression is limited to 4,096 UTF-8 bytes, 32 AST levels, 256 AST nodes,
-and a static cost of 1,000. Runtime evaluation has a cost budget of 10,000.
+and a static cost of 1,000. For size-dependent operations such as string
+equality, declare `maxLength` on string attributes. The static estimate uses
+at most two UTF-16 units per allowed Unicode scalar; an unbounded estimate
+is rejected. Runtime evaluation has a cost budget of 10,000.
 Compilation produces canonical expression text, a checked representation, and
 the exact set of referenced attributes. Canonical expression text participates
 in executable identity. The checked protobuf is derived storage data protected
