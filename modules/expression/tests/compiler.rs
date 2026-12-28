@@ -800,6 +800,63 @@ fn syntax_nesting_and_flat_ast_limits_do_not_depend_on_the_native_stack() {
 }
 
 #[test]
+fn bounded_string_comparisons_use_the_contract_at_compile_and_restart() {
+    let compiler = ExpressionCompiler::default();
+    let mut attrs = attributes();
+    attrs["label"].max_length = Some(5);
+    let result = schema("boolean");
+    let compiled = compiler
+        .compile(
+            r#"attributes.label == "short" && attributes.level <= 3"#,
+            &attrs,
+            &result,
+            ExpressionPurpose::Predicate,
+        )
+        .unwrap();
+    let restarted = compiler
+        .materialize(
+            compiled.checked(),
+            &attrs,
+            &result,
+            ExpressionPurpose::Predicate,
+        )
+        .unwrap();
+    for (label, level, expected) in [("short", 3, true), ("other", 3, false), ("short", 4, false)] {
+        let input = IndexMap::from([
+            ("label".into(), json!(label).into()),
+            ("level".into(), json!(level).into()),
+        ]);
+        for program in [&compiled, &restarted] {
+            assert_eq!(
+                program.evaluate(&input, None).unwrap(),
+                JsonValue::Bool(expected)
+            );
+        }
+    }
+
+    // Two UTF-16 units per scalar plus two units for the attribute selection.
+    attrs["label"].max_length = Some(499);
+    let source = r#"attributes.label != "x""#;
+    let at_limit = compiler
+        .compile(source, &attrs, &result, ExpressionPurpose::Predicate)
+        .unwrap();
+    for bound in [Some(500), None] {
+        attrs["label"].max_length = bound;
+        for rejected in [
+            compiler.compile(source, &attrs, &result, ExpressionPurpose::Predicate),
+            compiler.materialize(
+                at_limit.checked(),
+                &attrs,
+                &result,
+                ExpressionPurpose::Predicate,
+            ),
+        ] {
+            assert!(rejected.err().unwrap().to_string().contains("static cost"));
+        }
+    }
+}
+
+#[test]
 fn static_cost_diagnostics_retain_ranges_and_follow_result_type_validation() {
     let compiler = ExpressionCompiler::default();
     let source = format!("\"{}\" == \"{}\"", "a".repeat(1001), "a".repeat(1001));

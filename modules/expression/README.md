@@ -32,6 +32,11 @@ and every checked program without compiling source. Compiled rules own their
 literal returns and union predicate/return attribute references; their public
 API is read-only.
 
+Unlike the historical reference, compilation and restart use a string
+attribute's explicit `maxLength` to bound size-dependent operations such as
+equality. A Unicode scalar costs at most two UTF-16 units. Without that bound
+the attribute size remains unknown; the cost ceiling is unchanged.
+
 The limits match the reference: 4,096 source bytes, 32 AST levels, 256 AST nodes,
 1,000 static cost and 65,536 checked-protobuf bytes. The reference's 10,000
 runtime-iteration budget and cancellation polling apply to comprehension
