@@ -13,11 +13,7 @@ use flaggo_analysis_domain::{
     AnalysisContract, AnalysisError, AnalysisProfile, CandidateProposal, CandidateRecord,
     CycleLimits, CycleOutcome, WorkflowHandoff,
 };
-use flaggo_contract::{CandidateOwnership, ContractResourceId};
-use flaggo_executable_store::{
-    AdmissionFence, AdmissionGuard, AnalysisCandidateAdmission, AuthorityResult,
-    ExecutableStoreError,
-};
+use flaggo_contract::ContractResourceId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -224,20 +220,7 @@ impl LocalWorkspaceProvider {
         let root = self.root.join(directory_name);
         fs::create_dir_all(root.join("cycles")).map_err(workspace_error)?;
 
-        let lock_path = root.join("claim.lock");
-        let lock_file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&lock_path)
-            .map_err(workspace_error)?;
-        let lock_file = WorkspaceLock::try_lock(lock_file).map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => AnalysisError::WorkspaceBusy(id.to_owned()),
-
-            std::fs::TryLockError::Error(error) => workspace_error(error),
-        })?;
-        let _authority_guard = authority_gate(&root)?;
+        let lock_file = lock_claim(&root, id)?;
 
         let binding = ResourceBinding {
             resource: resource.clone(),
@@ -298,8 +281,6 @@ impl LocalWorkspaceProvider {
                 epoch,
                 attempt_id: attempt_id.to_owned(),
                 claimed_at: Utc::now(),
-                active: true,
-                cycle_id: None,
             },
         )?;
 
@@ -338,8 +319,7 @@ impl Drop for LocalWorkspaceLease {
     fn drop(&mut self) {
         if let Err(error) = self.release_claim() {
             tracing::error!(%error, "Local workspace claim release failed");
-            // A dropped lease must revoke in-process capabilities even when an
-            // in-flight admission prevents acknowledging durable release.
+            // Revoke in-process capabilities even if release failed.
             if let Err(error) = self.invalidate_local_claim() {
                 tracing::error!(%error, "Local workspace capability revocation failed");
             }
@@ -407,7 +387,6 @@ impl WorkspaceLease for LocalWorkspaceLease {
         }
 
         let _io_guard = mutex_lock(&self.io_gate)?;
-        let _authority_guard = authority_gate(&self.root)?;
         validate_claim(&self.root, &self.state, self.epoch)?;
         let pointer_path = self.root.join("current-cycle.json");
         let mut pointer = if pointer_path.exists() {
@@ -654,7 +633,6 @@ impl WorkspaceLease for LocalWorkspaceLease {
         replacement_digest: Option<&str>,
     ) -> Result<(), AnalysisError> {
         let _io_guard = mutex_lock(&self.io_gate)?;
-        let _authority_guard = authority_gate(&self.root)?;
         self.require_active_cycle(cycle_id)?;
         let cycle = self.read_cycle(cycle_id)?.superseding(replacement_digest);
         write_json_atomic(&self.cycle_path(cycle_id).join("cycle.json"), &cycle)?;
@@ -912,7 +890,6 @@ impl WorkspaceLease for LocalWorkspaceLease {
         completed_at: DateTime<Utc>,
     ) -> Result<(), AnalysisError> {
         let _io_guard = mutex_lock(&self.io_gate)?;
-        let _authority_guard = authority_gate(&self.root)?;
         self.require_active_cycle(cycle_id)?;
         let outcome_path = self.cycle_path(cycle_id).join("outcome.json");
         let stored_contract: AnalysisContract =
@@ -990,14 +967,7 @@ impl LocalWorkspaceLease {
         if !mutex_lock(&self.state)?.valid {
             return Ok(());
         }
-        let _authority_guard = authority_gate(&self.root)?;
-        let mut claim: ClaimRecord = read_json(&self.root.join("claim.json"))?;
-        if claim.epoch != self.epoch {
-            return Err(AnalysisError::workspace("workspace fencing epoch is stale"));
-        }
-        claim.active = false;
-        claim.cycle_id = None;
-        write_json_atomic(&self.root.join("claim.json"), &claim)?;
+        validate_claim(&self.root, &self.state, self.epoch)?;
         self.invalidate_local_claim()
     }
 
@@ -1074,9 +1044,6 @@ impl LocalWorkspaceLease {
         writable: bool,
         sealed: bool,
     ) -> Result<(), AnalysisError> {
-        let mut claim: ClaimRecord = read_json(&self.root.join("claim.json"))?;
-        claim.cycle_id = Some(cycle_id.to_owned());
-        write_json_atomic(&self.root.join("claim.json"), &claim)?;
         let mut state = mutex_lock(&self.state)?;
         state.active_cycle_id = Some(cycle_id.to_owned());
         state.writable = writable;
@@ -1085,9 +1052,6 @@ impl LocalWorkspaceLease {
     }
 
     fn clear_active_state(&self) -> Result<(), AnalysisError> {
-        let mut claim: ClaimRecord = read_json(&self.root.join("claim.json"))?;
-        claim.cycle_id = None;
-        write_json_atomic(&self.root.join("claim.json"), &claim)?;
         let mut state = mutex_lock(&self.state)?;
         state.active_cycle_id = None;
         state.writable = false;
@@ -1636,99 +1600,18 @@ impl Drop for WorkspaceLock {
     }
 }
 
-struct LocalAdmissionGuard {
-    _file: WorkspaceLock,
-}
-
-impl AdmissionGuard for LocalAdmissionGuard {}
-
-fn authority_gate(root: &Path) -> Result<WorkspaceLock, AnalysisError> {
+fn lock_claim(root: &Path, id: &str) -> Result<WorkspaceLock, AnalysisError> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(root.join("authority.lock"))
+        .open(root.join("claim.lock"))
         .map_err(workspace_error)?;
     WorkspaceLock::try_lock(file).map_err(|error| match error {
-        std::fs::TryLockError::WouldBlock => {
-            AnalysisError::WorkspaceBusy("workspace authority mutation in progress".into())
-        }
+        std::fs::TryLockError::WouldBlock => AnalysisError::WorkspaceBusy(id.to_owned()),
         std::fs::TryLockError::Error(error) => workspace_error(error),
     })
-}
-
-impl AdmissionFence for LocalWorkspaceProvider {
-    fn acquire(
-        &self,
-        admission: &AnalysisCandidateAdmission,
-        ownership: &CandidateOwnership,
-    ) -> AuthorityResult<Box<dyn AdmissionGuard>> {
-        let verified = (|| -> Result<Option<WorkspaceLock>, AnalysisError> {
-            admission.resource.resource_key().map_err(workspace_error)?;
-            validate_segment(&admission.cycle_id, "cycle ID")?;
-            validate_segment(&ownership.attempt_id, "attempt ID")?;
-            let id = self.resolve_resource(&admission.resource)?;
-            if id != admission.workspace_id {
-                return Ok(None);
-            }
-            let root = self.root.join(id.trim_start_matches("sha256:"));
-            if !root.join("claim.json").exists() {
-                return Ok(None);
-            }
-            let gate = authority_gate(&root)?;
-            let claim: ClaimRecord = read_json(&root.join("claim.json"))?;
-            if !admission_owner_matches(&claim, ownership, &admission.cycle_id) {
-                return Ok(None);
-            }
-            // A crashed process cannot authorize delayed requests with its
-            // durable record. The lifetime lock must still have a live owner.
-            let live = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(root.join("claim.lock"))
-                .map_err(workspace_error)?;
-            match WorkspaceLock::try_lock(live) {
-                Ok(_unowned) => return Ok(None),
-                Err(std::fs::TryLockError::WouldBlock) => {}
-                Err(std::fs::TryLockError::Error(error)) => return Err(workspace_error(error)),
-            }
-            let binding: ResourceBinding = read_json(&root.join("resource.json"))?;
-            let pointer: CurrentCycle = read_json(&root.join("current-cycle.json"))?;
-            let cycle_root = root.join("cycles").join(&admission.cycle_id);
-            let cycle: StoredCycle = read_json(&cycle_root.join("cycle.json"))?;
-            let contract: AnalysisContract = read_json(&cycle_root.join("contract.json"))?;
-            let identity = AdmissionIdentity {
-                resource: &admission.resource,
-                workspace_id: &admission.workspace_id,
-                cycle_id: &admission.cycle_id,
-                contract_digest: &admission.contract_digest,
-                attempt_id: &admission.attempt_id,
-                analysis_manifest_digest: &admission.analysis_manifest_digest,
-            };
-            if !admission_cycle_matches(
-                &identity,
-                &binding.resource,
-                &binding.workspace_id,
-                pointer.cycle_id.as_deref(),
-                &cycle,
-                &contract,
-                cycle_root.join("outcome.json").exists(),
-            )? {
-                return Ok(None);
-            }
-            let proposal = decode_proposal(
-                &fs::read(cycle_root.join("proposal.pending.json")).map_err(workspace_error)?,
-            )?;
-            if !admission_proposal_matches(&identity, &proposal) {
-                return Ok(None);
-            }
-            Ok(Some(gate))
-        })()
-        .map_err(|error| ExecutableStoreError::Dependency(Box::new(error)))?;
-        let file = verified.ok_or(ExecutableStoreError::OwnershipConflict)?;
-        Ok(Box::new(LocalAdmissionGuard { _file: file }))
-    }
 }
 
 fn validate_claim(root: &Path, state: &Mutex<LeaseState>, epoch: u64) -> Result<(), AnalysisError> {
@@ -1802,13 +1685,13 @@ mod tests {
     }
 
     #[test]
-    fn authority_gate_releases_duplicated_descriptor_on_error_and_unwind() {
+    fn claim_lock_releases_duplicated_descriptor_on_error_and_unwind() {
         for unwind in [false, true] {
             let directory = tempfile::tempdir().unwrap();
-            let gate = authority_gate(directory.path()).unwrap();
+            let gate = lock_claim(directory.path(), "test").unwrap();
             let duplicate = gate.file.try_clone().unwrap();
             assert!(matches!(
-                authority_gate(directory.path()),
+                lock_claim(directory.path(), "test"),
                 Err(AnalysisError::WorkspaceBusy(_))
             ));
             let result = std::panic::catch_unwind(|| -> Result<(), AnalysisError> {
@@ -1823,10 +1706,10 @@ mod tests {
             } else {
                 assert!(result.unwrap().is_err());
             }
-            let _replacement = authority_gate(directory.path()).unwrap();
+            let _replacement = lock_claim(directory.path(), "test").unwrap();
             drop(duplicate);
             assert!(matches!(
-                authority_gate(directory.path()),
+                lock_claim(directory.path(), "test"),
                 Err(AnalysisError::WorkspaceBusy(_))
             ));
         }
@@ -1943,60 +1826,18 @@ mod tests {
                 .truncate(false)
                 .read(true)
                 .write(true)
-                .open(directory.path().join("authority.lock"))
+                .open(directory.path().join("claim.lock"))
                 .unwrap();
             file.try_lock().unwrap();
             let mut child = DescriptorChild::inherit(&file);
             drop(file);
             child.assert_alive();
             assert!(matches!(
-                authority_gate(directory.path()),
+                lock_claim(directory.path(), "test"),
                 Err(AnalysisError::WorkspaceBusy(_))
             ));
             drop(child);
-            let _gate = authority_gate(directory.path()).unwrap();
-        }
-
-        #[tokio::test]
-        async fn authority_and_admission_guards_unlock_while_inheriting_child_lives() {
-            let directory = tempfile::tempdir().unwrap();
-            let provider = LocalWorkspaceProvider::new(directory.path()).unwrap();
-            let now = Utc::now();
-            let contract = contract('a', now - Duration::hours(2));
-            let resource = contract.resource().unwrap();
-            let lease = provider.claim(&resource, "first").await.unwrap();
-            let root = directory
-                .path()
-                .join(lease.workspace_id().trim_start_matches("sha256:"));
-
-            for unwind in [false, true] {
-                let gate = authority_gate(&root).unwrap();
-                let mut child = DescriptorChild::inherit(&gate.file);
-                let guard: Box<dyn AdmissionGuard> = Box::new(LocalAdmissionGuard { _file: gate });
-                assert!(matches!(
-                    lease
-                        .prepare_cycle(&contract, &profile(), "first", now)
-                        .await,
-                    Err(AnalysisError::WorkspaceBusy(_))
-                ));
-                if unwind {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let _guard = guard;
-                        panic!("exercise inherited lock cleanup during unwinding");
-                    }));
-                    assert!(result.is_err());
-                } else {
-                    drop(guard);
-                }
-                child.assert_alive();
-                ready(
-                    lease
-                        .prepare_cycle(&contract, &profile(), "first", now)
-                        .await
-                        .unwrap(),
-                );
-                child.assert_alive();
-            }
+            let _gate = lock_claim(directory.path(), "test").unwrap();
         }
 
         #[tokio::test]

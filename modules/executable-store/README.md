@@ -6,7 +6,7 @@ the `ContractAuthority` semantic port, and shared `policy`/`artifacts` modules
 without SQLx or SQLite. The default
 `sqlite` feature adds `SqliteExecutableStore` and `SqliteContractAuthority`.
 The latter constructs both logical stores over one pool and commits
-accepted-ready publication and current/ownership-checked admission atomically. It is the
+accepted-ready publication and digest-checked admission atomically. It is the
 local management app's adapter; raw store writes remain lower-level test and
 migration facilities, not a substitute for application admission.
 Explicit initialization owns component schema **v6**. Existing executable-v4/v5
@@ -15,10 +15,9 @@ both logical stores migrate in one transaction. Failure rolls back both stores,
 including copied admissions and schema metadata. Initialization never resets
 executable state.
 
-Local admission requires an injected `AdmissionFence`; without one it fails
-closed. The workspace-backed guard excludes ownership/cycle transitions through
-commit, including caller cancellation. Current submitter ownership is separate
-from the original sealed Candidate provenance.
+SQLite takes a write transaction before reading the current digest. A stale
+digest fails before retry lookup. Proposal provenance identifies retries;
+the store never reads Analysis workspace state.
 
 ## Shared policy and adapter responsibilities
 

@@ -52,7 +52,7 @@ Resource identifiers/digests are not bearer capabilities.
 | --- | --- |
 | Contract management and decisions | Full resource authority and operation; exact name/digest binding; no implicit current lookup in decisions |
 | Catalog/history/list/health | Filter before paging/counting; cursors and ETags bound to authorized scope; global worker catalog requires a distinct service grant; no detailed store diagnostics exposed through public health |
-| Candidate admission/activation | Service principal constrained to contract/cycle and operation; analysis can propose, never self-activate |
+| Candidate admission/activation | Service principal constrained to contract and operation; analysis can propose, never self-activate |
 | OTLP ingestion | Trusted authenticated envelope records allowed scope and producer context; all declared Resource scopes must be permitted before durable acknowledgement |
 | Materialization | Recheck declared scope against the persisted authorized envelope; preserve scope in identities, deduplication and diagnostics; do not trust raw `flaggo.*` attributes |
 | Evidence query | Trusted scope derived from authorized contract and its evidence sources; the query cannot broaden scope or read physical tables |
@@ -93,7 +93,7 @@ Checks performed in an API process before a later write are insufficient.
 | Operation | Preconditions and indivisible durable outcome | Retry/race outcome |
 | --- | --- | --- |
 | Publish accepted-ready contract | Authorized resource identity; validated immutable contract/default/optional compilable authored artifact; reserve ownership, persist version/artifacts, establish bootstrap activation if absent and publish management current coherently | Identical version preserves acceptance identity and never resets an already active learned executable; concurrent versions have a serializable publication order |
-| Admit analysis candidate | Exact accepted/current contract and authorized cycle; atomically verify currentness and operation identity, insert immutable artifact and admission provenance | Same identity/content returns recorded admission; different content under that identity conflicts without an orphan artifact |
+| Admit analysis candidate | Exact accepted/current contract and sealed proposal identity; atomically verify currentness and operation identity, insert immutable artifact and admission provenance | Same identity/content returns recorded admission; different content under that identity conflicts without an orphan artifact |
 | Activate candidate | Expected candidate state/version, expected active token, still-current contract and applicable learning policy; atomically replace active state and resolve/supersede admissions | At most one competing transition wins; stale tokens conflict/no-op as specified; failed validation/write preserves prior activation |
 | Read runtime authority | Exact authorized name/digest, accepted-ready contract and one committed active identity; verify immutable artifact integrity | Complete old or new activation for overlapping requests, never torn or missing authority caused by replacement |
 
@@ -112,12 +112,10 @@ again, as today; a delayed retry is not silently treated as a protected
 "do not change current" command. Stronger deployment intent/idempotency would
 require an explicit contract change. Runtime still uses exact digests.
 
-Current deployment uses separate store calls, not one accepted-ready transaction.
-Current admission checks currentness under a process-local mutex, then writes
-the artifact/admission transaction. Current activation already checks the
-contract-current row and lifecycle tokens inside a SQLite transaction. Extract
-that good prior art without assuming that two independent provider calls can
-replace one atomic operation.
+SQLite publishes an accepted-ready version in one transaction. Admission
+takes a write transaction before reading the current digest and holds it
+through retry lookup and artifact insertion. Activation checks currentness
+and lifecycle tokens in its own transaction.
 
 ### Activation read guarantee
 
@@ -202,13 +200,12 @@ An allocated batch sequence alone is insufficient if concurrent appends can
 commit out of order: a consumer must not advance past an uncommitted earlier
 batch. Use a committed ordered stream or an explicitly proven gap protocol.
 
-Every mutable worker operation validates the current fence at the authoritative
-commit boundary: checkpoint, cycle/handoff, budget, outcome and candidate
-publication. Heartbeats or checking a lease just before an unguarded write do
-not fence a paused worker. Candidate admission must verify the authorized cycle
-and ownership epoch atomically with admission, not trust a submitted integer.
-If claims and mutations use different systems, a design must prove how that
-check is atomic; otherwise co-locate the relevant authority.
+Validate workspace and projection ownership at the commit boundary for
+checkpoints, handoffs, budgets and outcomes. A heartbeat alone cannot fence
+a paused worker. Contract Service does not read those leases: an in-flight
+proposal can still win after lease loss if the digest remains current.
+Analysis reconciles an uncertain result by retrying the same sealed proposal.
+Contract rejects conflicting content for that identity, not a change of owner.
 
 Storage decides lease validity using its authoritative time/order, not a worker
 wall clock. Lease duration/renewal/backoff are hosted operating inputs, not

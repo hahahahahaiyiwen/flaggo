@@ -22,7 +22,7 @@ each scenario on fresh storage. The functions panic on conformance violations.
 | `evidence::c09_atomic_projection` | Epoch/checkpoint preconditions, stale-writer rejection, atomic failure, retries, observation dedup and content-conflict effects |
 | `evidence_policy::c09_projection_policy` | Database-free validation, logical-source-only dedup, exact conflict identity/diagnostic, producer-version changes and routing/receipt-time identity exceptions |
 | `evidence::c11_negotiated_queries` | Profile selection, full scope/exact-or-null/source filtering, limits, typed results, projected-only IDs, live late arrivals and required profile corpus under two scopes |
-| `admission::c04_c10_fenced_admission` | Released/replaced ownership, original-provenance recovery, idempotency and closed-cycle rejection |
+| `admission::c04_c10_admission_recovery` | Admission after release, original-provenance recovery and idempotent retries after cycle closure |
 | `workspace::c10_c12_fenced_publication` | Claim exclusion, immutable artifacts, conditional handoffs, execution receipt recovery, uncertain-execution non-replay and stale filesystem read/write rejection |
 | `workspace::c10_c12_path_free_fenced_publication` | The same corpus except filesystem acquisition and stale filesystem read/write checks |
 
@@ -60,7 +60,7 @@ and rollback on an inconsistent observation-ID collision.
 
 ```powershell
 cargo test -p flaggo-contract-service --test authority_conformance --locked
-cargo test -p flaggo-contract-service --test admission_fencing --locked
+cargo test -p flaggo-core-conformance --test admission_recovery --locked
 cargo test -p flaggo-decision-service --test runtime_conformance --locked
 cargo test -p flaggo-core-conformance --test sqlite_evidence --locked
 cargo test -p flaggo-core-conformance workspace:: --locked

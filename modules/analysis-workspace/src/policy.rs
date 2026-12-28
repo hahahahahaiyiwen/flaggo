@@ -13,7 +13,6 @@ use flaggo_analysis_domain::{
     AnalysisContract, AnalysisCycle, AnalysisError, AnalysisProfile, CandidateProposal,
     CandidateRecord, CycleLimits, CycleOutcome, WorkflowHandoff,
 };
-use flaggo_contract::{CandidateOwnership, ContractResourceId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -820,8 +819,6 @@ impl AttemptFailure {
     }
 }
 
-/// Durable owner facts are not proof of liveness; adapters must verify live
-/// ownership and retain their admission guard through the admission transaction.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaimRecord {
@@ -830,68 +827,11 @@ pub struct ClaimRecord {
     pub epoch: u64,
     pub attempt_id: String,
     pub claimed_at: DateTime<Utc>,
-    #[serde(default)]
-    pub active: bool,
-    #[serde(default)]
-    pub cycle_id: Option<String>,
 }
 
-pub fn admission_owner_matches(
-    claim: &ClaimRecord,
-    ownership: &CandidateOwnership,
-    cycle_id: &str,
-) -> bool {
-    claim.schema_version == WORKSPACE_SCHEMA_VERSION
-        && claim.active
-        && claim.epoch != 0
-        && claim.epoch.to_string() == ownership.epoch
-        && claim.attempt_id == ownership.attempt_id
-        && claim.cycle_id.as_deref() == Some(cycle_id)
-}
-
-/// This matches the local capability fence check, not admission liveness.
 pub fn validate_claim_epoch(record: &ClaimRecord, epoch: u64) -> Result<(), AnalysisError> {
     if record.schema_version != WORKSPACE_SCHEMA_VERSION || record.epoch != epoch {
         return Err(AnalysisError::workspace("workspace fencing epoch is stale"));
     }
     Ok(())
-}
-
-/// Sealed provenance uses the proposal's original attempt, not the current owner.
-pub struct AdmissionIdentity<'a> {
-    pub resource: &'a ContractResourceId,
-    pub workspace_id: &'a str,
-    pub cycle_id: &'a str,
-    pub contract_digest: &'a str,
-    pub attempt_id: &'a str,
-    pub analysis_manifest_digest: &'a str,
-}
-
-pub fn admission_cycle_matches(
-    admission: &AdmissionIdentity<'_>,
-    bound_resource: &ContractResourceId,
-    bound_workspace_id: &str,
-    current_cycle_id: Option<&str>,
-    cycle: &StoredCycle,
-    contract: &AnalysisContract,
-    has_terminal: bool,
-) -> Result<bool, AnalysisError> {
-    Ok(bound_resource == admission.resource
-        && bound_workspace_id == admission.workspace_id
-        && current_cycle_id == Some(admission.cycle_id)
-        && cycle.status == CycleStatus::Active
-        && cycle.workspace_id == admission.workspace_id
-        && cycle.cycle_id == admission.cycle_id
-        && cycle.contract_digest == admission.contract_digest
-        && contract.resource()? == *admission.resource
-        && contract.contract_digest == admission.contract_digest
-        && !has_terminal)
-}
-
-pub fn admission_proposal_matches(
-    admission: &AdmissionIdentity<'_>,
-    proposal: &CandidateProposal,
-) -> bool {
-    proposal.attempt_id == admission.attempt_id
-        && proposal.analysis_manifest_digest == admission.analysis_manifest_digest
 }

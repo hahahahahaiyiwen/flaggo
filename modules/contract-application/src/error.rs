@@ -69,8 +69,7 @@ impl ServiceError {
             }
             Self::Stale { .. } => ("stale", "conflict"),
             Self::ExecutableStore(
-                E::OwnershipConflict
-                | E::ActivationConflict { .. }
+                E::ActivationConflict { .. }
                 | E::CandidateConflict { .. }
                 | E::CurrentContractConflict { .. }
                 | E::AdmissionConflict { .. }
@@ -163,7 +162,7 @@ impl ServiceError {
                 "Stale contract digest",
                 self.to_string(),
             ),
-            Self::ExecutableStore(E::OwnershipConflict | E::AdmissionConflict { .. }) => (
+            Self::ExecutableStore(E::AdmissionConflict { .. }) => (
                 StatusCode::CONFLICT,
                 "candidate-admission-conflict",
                 "Candidate admission conflict",

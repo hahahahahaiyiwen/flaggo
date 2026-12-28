@@ -15,13 +15,13 @@ authorized attempts even when the handler later returns an error. Existing
 security adapters remain non-metered by default; health is excluded.
 `publish_ready` commits full-resource ownership, immutable acceptance,
 bootstrap activation and current selection together; `admit_current` checks
-currentness and current workspace/cycle ownership with immutable admission.
-A process mutex or preflight-only ownership check is insufficient.
+the current digest before retry lookup in the same transaction as insertion.
+Workspace claims are internal to Analysis, not an admission precondition.
 Validation and compilation happen before these semantic commands, not inside
 provider-specific copies of service rules.
 
-The local app composes `SqliteContractAuthority` with the local workspace's
-admission fence. V4 deliberately replaces global v3 lookup with full scope.
+The local app uses `SqliteContractAuthority` without a workspace provider.
+V4 deliberately replaces global v3 lookup with full scope.
 Explicit migrations preserve existing digests, timestamps and sealed provenance.
 Local `TrustedLocal` authentication is not hosted identity qualification.
 See the [extraction record](../../docs/design/architecture/CORE_EXTRACTION.md).
