@@ -107,7 +107,7 @@ For a terminal integration, see the
 
 ## Learn more
 
-- [Manifesto](docs/MANIFESTO.md): purpose, principles, and product boundaries
+- [Manifesto](docs/MANIFESTO.md): why Flaggo connects remote configuration, telemetry, and AI
 - [Documentation home](docs/README.md): product and technical guides
 - [Architecture overview](docs/design/architecture/OVERVIEW.md)
 - [Application boundaries and lifecycle](docs/design/architecture/APP_BOUNDARIES.md)
