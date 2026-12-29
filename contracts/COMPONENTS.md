@@ -5,6 +5,34 @@ The other five participants serve requests or run workers. These are boundaries 
 responsibility, not a prescribed process layout. OpenAPI and OTLP govern wire
 exchanges; the two worker sections below describe Rust capabilities, not new APIs.
 
+## Application-level analysis: target interfaces
+
+**Design only ([#110](https://github.com/hahahahahaiyiwen/flaggo/issues/110)).**
+The [shipped contracts](#shipped-contracts) below and the executable artifacts
+remain authoritative until cutover. The [target lifecycle](../docs/design/architecture/APPLICATION_ANALYSIS.md)
+defines objective interpretation, activity, recovery and the two-release scenario.
+
+In this map **application** means `(tenant, application, environment)`.
+An **exact target** adds decision name and accepted contract digest. A release
+can use many targets; multiple releases can share one. Neither observed traffic
+nor the latest version by name determines permission to write.
+
+| Boundary and owner | Today | Target exchange | Failure and retry | Specification |
+| --- | --- | --- | --- | --- |
+| Deployment / TypeScript SDK -> Contract Service | Definition can include `learning` | Bind scope to name, `expression_syntax`, attributes, result/default and optional `authoredExecutable`. Return the accepted digest and bootstrap activation; generate exact SDK bindings. | Reject `learning` and scope mismatch. Repeat the same scoped deployment idempotently. | #111 management OpenAPI, model/deployment schemas and SDK types |
+| Application owner -> Contract Service -> Analysis | Objective embedded in each learning contract | Owner sets or clears optional application intent; Analysis reads the declaration or explicit absence. The working interpretation belongs to Analysis, not the contract. | Repeating the same set/clear has the same effect. A failed read is not absence; retry rather than infer a replacement. | #111 management OpenAPI and SDK; #113 analyst context |
+| Analysis -> Contract Service / Contract Store | Discover current learning contracts by name | For the application, discover accessible accepted versions and read exact definitions and serving identities, including older versions. | Retry failed reads. An unavailable or denied target cannot be replaced by the latest digest. | #111 management catalog and exact-version schemas |
+| Application + SDK -> Decision Service | Exact binding, complete input, one active executable | **Unchanged.** Return result, evaluation and both digests. SDK emits a receipt; application controls use and outcome telemetry. | Reuse input for transport retries, not a cached activation. No fallback to latest or release-based lookup. | Existing runtime OpenAPI, SDK and receipt schema |
+| Exporter -> OTLP Ingestion / raw inbox | Authorized, durable whole-batch append | **Unchanged.** Keep original signals, resource context, source permissions and receipt time. No objective or evidence mapping on export. | Denied batch writes nothing. Lost acknowledgement can cause another append; not exactly once. | Existing OTLP/HTTP profile |
+| Evidence Materializer -> Evidence Store | Ordinary signals require catalog routes | Project authorized signals and receipts with origin, time and available release context. Commit observations, provenance and checkpoint together without contract routes. | Reject invalid bindings; diagnose malformed receipts. Replay cannot advance activity for a duplicate. Resume from committed checkpoint. | #112 Rust projection/store capabilities and OTLP cases |
+| Analysis -> Evidence Store | Query requires one contract and declared sources | Discover signals, recent version activity and bounded observations by application. Exact version is a filter, not a prerequisite. Preserve producer restrictions. | Denial or read failure is not an empty result. Retry transient failures; expose truncation and missing attribution. | #112 Rust query capabilities and saved-result schema |
+| Coordinator -> workspace provider | Claim by decision name; cycle pinned to one digest | Claim by application. Persist rounds, evidence references, observed targets, working objective and handoffs across catalog changes. | Busy claim defers work. Resume with a fresh claim; stale writers cannot publish. | #113 Rust domain, lease and recovery contracts |
+| Coordinator -> analyst and tools | Analyze one learning definition | Supply application context, current observations and prior knowledge. Return a handoff, retain/abstain with reason, or rules for an explicit target. | Bound attempts; preserve completed work. Never replay uncertain execution as a new grant. | #113 Rust agent, tool and proposal capabilities |
+| Analysis -> Contract Service / Executable Store | Admission requires latest digest | Submit exact target, rules and sealed provenance. Recompile and record an inactive Candidate for that version. | Identical retry returns the recorded admission; conflicting payload or target fails. No retargeting. | #111 management OpenAPI and authority capability; #113 sealed proposal |
+| Contract Service activation worker or authorized client -> Executable Store | Current-by-name check and contract learning policy | Select pending work per exact target. Check binding and expected lifecycle states; atomically replace only its serving executable. | Denial, invalid rules or conflict leaves authority unchanged. Re-read state before retrying; never supersede another digest's work. | #111 activation exchanges and Rust lifecycle policy |
+
+## Shipped contracts
+
 | Participant | Caller or trigger | What success establishes |
 | --- | --- | --- |
 | [Application + SDK](#application--typescript-sdk) | Application calls `decide` | Client received a decision; only the application knows whether it used it. |
