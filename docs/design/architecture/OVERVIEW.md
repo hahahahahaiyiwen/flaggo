@@ -2,7 +2,7 @@
 
 ## Status
 
-This document defines the target Flaggo architecture. It replaces the earlier
+This document describes the v4 architecture. It replaces the earlier
 definition-bundle, target-resolution, generic State Store, synchronous
 evidence-input, durable-decision-record, and explicit exposure-confirmation
 model.
@@ -11,6 +11,11 @@ The v4 OpenAPI documents and JSON Schemas under `contracts/` are authoritative
 for wire behavior. The documents under `docs/design/contracts/` define the
 contract, executable, lifecycle, and runtime semantics used by this
 architecture.
+
+The [application-level analysis design](APPLICATION_ANALYSIS.md) describes
+the next change: learn across decisions and concurrent releases while keeping
+runtime control scoped to one exact contract version. It does not change the
+shipped APIs or worker behavior.
 
 ## Architectural foundations
 
