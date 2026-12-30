@@ -44,6 +44,17 @@ is provided. Binary cells are not supported by this revision.
 
 ## Query profile and saved artifacts
 
+The staged [application result](../../../contracts/schemas/telemetry-query-result-v1.schema.json)
+uses `flaggo.telemetry.query-result/v1` with the same tagged cells and bounds.
+Its `scope.authority` is mandatory; `scope.source`, `scope.release` and
+`scope.target` are optional narrowing filters. Only `target` carries an exact
+name/digest pair. There is no top-level digest or declared-source list.
+`flaggo_evidence.load_rows` recognizes this explicit format and decodes cells
+only; it neither verifies permissions nor supplies attribution. Read the
+envelope for limits, truncation and provenance. The [sample](../../../contracts/fixtures/telemetry-v2/saved-result.json)
+returns an unknown release as null and reports another matching row. This
+does not change the live adapter's advertised formats.
+
 The local adapter advertises `flaggo.evidence.sqlite/v1`, the result format
 `flaggo.evidence.query-result/v2` and this scalar format. Requests must select
 the advertised profile explicitly. Unsupported profiles fail; Async Analysis

@@ -1,15 +1,17 @@
 {
   "$schema-note": "Index of contract conformance fixtures. Generated from contracts/fixtures metadata.",
   "version": "1",
-  "generatedFor": "Scoped management/runtime v4, staged management v5, deployment v2, runtime configuration v2, and Phase 4 telemetry contracts",
-  "totalCases": 52,
+  "generatedFor": "Scoped management/runtime v4, staged management v5 and application telemetry, deployment v2, runtime configuration v2, and Phase 4 telemetry contracts",
+  "totalCases": 53,
   "requiredScenarioCount": 15,
   "capabilityCorpora": [
     "fixtures/browser-record-bindings-v1.json",
     "fixtures/evidence-value-v1.json",
     "fixtures/evidence-query-result-v1.json",
     "fixtures/evidence-query-result-v2.json",
-    "fixtures/evidence-query-sqlite-v1.json"
+    "fixtures/evidence-query-sqlite-v1.json",
+    "fixtures/telemetry-v2/application.json",
+    "fixtures/telemetry-v2/saved-result.json"
   ],
   "coveredScenarios": [
     1,
@@ -422,6 +424,19 @@
       "sdkLocal": false,
       "schemaNegative": false,
       "invariant": "Flaggo accepts a gzip-compressed binary OTLP/HTTP logs export and returns the matching empty binary OTLP success response."
+    },
+    {
+      "name": "application-telemetry-forwarded-logs",
+      "scenarios": [],
+      "group": "telemetry-v2",
+      "file": "fixtures/telemetry-v2/forwarded-logs.json",
+      "method": "POST",
+      "httpPath": "/v1/logs",
+      "status": 200,
+      "otlpProfile": "flaggo.otlp-http",
+      "sdkLocal": false,
+      "schemaNegative": false,
+      "invariant": "One authorized OTLP append for SDK and ordinary logs; acknowledgement does not imply projection or application."
     },
     {
       "name": "v5-validate-authored",

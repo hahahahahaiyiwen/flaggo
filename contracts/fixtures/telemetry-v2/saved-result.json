@@ -1,0 +1,23 @@
+{
+  "resultFormat": "flaggo.telemetry.query-result/v1",
+  "valueFormat": "flaggo.evidence.value/v1",
+  "profile": "flaggo.telemetry.sqlite/v1",
+  "queryId": "5bc501d9-e26b-46ed-8df7-bd534303c52f",
+  "scope": { "authority": { "tenant": "local", "application": "sender", "environment": "test" } },
+  "limits": { "maxRows": 1, "maxRowBytes": 4096, "timeoutNanoseconds": "1000000000" },
+  "readConsistency": "live",
+  "queryStartedAt": "2026-12-01T03:01:00Z",
+  "queryCompletedAt": "2026-12-01T03:01:01Z",
+  "normalizedSql": "SELECT signal_name, service_version AS release FROM observations WHERE signal_name = 'request.completed' ORDER BY service_version",
+  "columns": [
+    { "name": "signal_name", "providerType": "TEXT", "kind": "text", "nullable": false },
+    { "name": "release", "providerType": "TEXT", "kind": "text", "nullable": true }
+  ],
+  "rows": [
+    { "signal_name": { "kind": "text", "value": "request.completed" }, "release": { "kind": "null" } }
+  ],
+  "projectedObservationIds": [],
+  "provenance": "projected-ids-only",
+  "rowBytes": 85,
+  "truncated": true
+}

@@ -21,6 +21,57 @@ consumers. The complete current event shapes are defined separately by
 describes transformations between semantic-convention versions rather than the
 full valid shape of a `LogRecord`.
 
+## Staged application telemetry
+
+The application developer chooses which logs, metrics, spans and span events
+describe the application. The application owns providers, Resource attributes,
+sampling, redaction, routing and exporter shutdown. **Push only:** an existing
+exporter or Collector forwards authorized OTLP to Ingestion. It can still send
+to other destinations. Flaggo does not read a vendor backend. No contract
+declares a signal list, correlation mapping or objective.
+
+The [forwarded example](../fixtures/telemetry-v2/forwarded-logs.json) mixes
+ordinary `request.completed` logs and an SDK receipt. Each Resource declares
+`flaggo.tenant`, `flaggo.application` and `flaggo.environment`. Optional
+`service.version` identifies a reported release, not a credential, registry
+entry or runtime selector. Missing or unusable release metadata stays unknown.
+Neither a shared trace nor proximity in the batch binds a log to a decision.
+
+### SDK receipt v2
+
+The [logical schema](../schemas/telemetry-events-v2.schema.json) maps one
+`@flaggo/sdk` LogRecord, not a new transport or published `schemaUrl`.
+
+1. Build the complete runtime request once. Before transport, snapshot its
+   serialized `attributes` without the top-level SDK `_random`. Do not copy
+   `currentExposure` or read caller-owned objects again. Reuse that request on
+   retry. The decision definition and normal `decide` call supply the inputs;
+   no separate reporting call, attribute list or correlation configuration.
+2. After a validated successful response emit one `flaggo.decision.received`
+   through the application logger with original SDK time, available trace/span
+   context, decision ID, exact contract name and digest, executable digest,
+   evaluation and result. No receipt per failed attempt or on terminal failure.
+   Do not wait for export. The result hash covers the exact UTF-8 result JSON.
+3. Encode `flaggo.input.attributes.json` as one OTLP string containing a strict
+   JSON object. Preserve all supplied fields, nested objects, array order, scalar
+   types and explicit nulls. Absent keys stay absent; `{}` means no user inputs.
+   Object order is immaterial. Validate the embedded JSON, including duplicate
+   keys; `contentSchema` alone does not perform this check.
+
+**Data exposure:** every supplied decision input, including nested values, enters
+the application's telemetry pipeline. Supply only values appropriate for those
+destinations. Use trace context or request correlation for identifiers that
+should not be decision inputs. Do not substitute `{}` for a removed, malformed
+or truncated snapshot. Diagnose invalid receipts without echoing sensitive
+payloads. A downstream rewrite that still forms valid JSON may be undetectable;
+telemetry alone cannot guarantee completeness.
+
+The receipt records SDK receipt, **not** use, outcome, success of the business
+operation or causal effect. There is no `decision.applied` event. Analysis can
+look for links in ordinary signals but must preserve gaps. See the
+[projection and read contract](../../modules/evidence-store/README.md#staged-application-telemetry).
+SDK emission and worker cutover belong to #117 and #116 respectively.
+
 ## Flaggo OTLP/HTTP profile
 
 `flaggo-otlp-http-profile-v2.json` pins the OTLP specification and protobuf

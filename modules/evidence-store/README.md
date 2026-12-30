@@ -6,6 +6,91 @@ live scoped reads. Their public DTOs and errors can be consumed with
 `default-features = false`, without SQLx, the SQLite query parser or local
 execution dependencies. The default `sqlite` feature keeps both local adapters.
 
+## Staged application telemetry
+
+[#112's worker contracts](src/telemetry.rs) are available without SQLite.
+They replace the catalog-dependent projection and `EvidenceQueryScope` at
+cutover; the shipped adapters below do not implement them yet. There is no
+public SQL endpoint.
+
+### Projection
+
+For each retained batch, recheck the [receiver envelope](#receiver-attested-evidence)
+against the bytes, including every ordered restricted record binding. On mismatch
+produce a batch diagnostic and no observations. For valid batches, project
+supported logs, metric points, spans and span events by their own source keys,
+without loading a contract catalog. Preserve origin and browser isolation,
+including separation of span events. Diagnose malformed reserved SDK records;
+do not silently treat them as ordinary events. A valid
+[v2 receipt](../../contracts/otel/README.md#sdk-receipt-v2) carries its exact
+target, result, inputs and evaluation in the observation payload.
+
+`TelemetryProjectionStore::commit` takes the batch's trusted `received_at`
+beside `EvidenceMaterializationCommit`. Persist the first inbox time with
+the first observation and provenance. Keep the original event timestamp and
+its source distinct from any display fallback. Preserve Resource, trace/span
+links when available, payload, observation and logical IDs, content digest,
+versions, batch ID and candidate ordinal. The [projection policy](#shared-projection-policy),
+ownership epoch, expected checkpoint and atomicity still apply. A duplicate
+or conflict cannot replace first provenance or renew time. Resume after the
+committed checkpoint. Inbox retention remains receipt-age based and independent
+of worker progress; a retention gap is not evidence of silence. Projection
+and saved results remain subject to their respective retention policies.
+
+### Analysis reads
+
+The host binds `TelemetryAnalysisStore` to trusted application and source
+permissions. `TelemetryQueryScope` requires `(tenant, application, environment)`
+only. Optional filters intersect: a full `EvidenceSourceSelector` (including
+instrumentation scope and signal-specific fields), `release` (exact nonempty
+`service.version`) and `target` (both name and accepted digest). A filter
+never grants access. Unbound rows do not match an exact target; missing
+release does not match a release filter. Never fill either from neighbors.
+
+Apply grants **before** discovery, SQL, aggregation and limits. Restrict
+browser rows to granted source **and** exact authorized name/digest even
+without a target filter. A backend source grant does not include browser rows.
+Do not promote unknown origin to backend. Omit unauthorized rows from broad
+reads; explicitly unauthorized scope, source or restricted binding returns
+`ReadError::Denied`, not an empty page. An authorized miss returns success
+with no matches. Invalid requests, timeouts and unavailable stores return
+`ReadError::Store`; never substitute an empty success or partial aggregate.
+
+| Capability | Result |
+| --- | --- |
+| `query_capabilities` | Advertised profile, formats, relations, functions and semantics. No implicit profile selection. |
+| `discover` | Distinct visible source selectors and truncation flag, without requiring prior knowledge of names. |
+| `query` | Live bounded read of visible observations. The staged `flaggo.telemetry.sqlite/v1` profile retains the current read-only SQLite subset and observation columns, adding `contract_name`, `service_version`, `resource_json`, `trace_id`, `span_id` and `first_inbox_unix_nano` (decimal text). Unavailable context is NULL. |
+| `last_seen_unix_nano` | For one accepted scoped target, the latest qualifying instant or `None`. No decision about scheduling or write authority. |
+
+Use positive row, byte and deadline bounds. For discovery count compact
+selector objects; for queries count [tagged rows](../../docs/design/contracts/EVIDENCE_VALUES.md).
+One more matching item than the row limit sets `truncated`; exceeding the
+byte budget or deadline fails the read. Saved query scope records filters,
+not reusable permissions. Only projected observation IDs are reported as
+lineage, not every contributor to an aggregate.
+
+### Activity
+
+Analysis supplies accepted targets, not just the latest digest by name.
+Only visible, valid, materialized SDK receipts with matching authority,
+name and digest qualify. Deduplicate by scoped decision ID within the
+existing origin and restricted-binding namespace. For each first receipt
+with a nonzero SDK timestamp use `min(event time, first durable inbox time)`.
+Missing time, unmatched targets, conflicts, replays and projection time
+cannot establish or refresh activity. Delayed observations keep their age.
+
+Use the maximum qualifying time per target. With UTC scheduler time `now`,
+active means `now - 24h < lastSeen <= now`. At the lower boundary or with
+no observation, pause new targeting only; failed reads defer selection.
+A fresh receipt resumes targeting next pass, even without a release tag.
+Silence does not retire a version, alter serving or cancel pending Candidates.
+Activity never authorizes admission or activation. In the [shared scenario](../../contracts/fixtures/telemetry-v2/application.json),
+A uses R1/T1, B uses R2/T1/C1: T1 has one clock, R1 and R2 have independent
+clocks. At hour 24 only R1 goes quiet; at hour 25 it resumes.
+
+## Shipped projection
+
 `flaggo.evidence.projection/v3` retains the durable ownership epoch and expected
 previous checkpoint. The SQLite adapter checks them inside the projection
 transaction; catalog updates use the same epoch. Schema 5 adds ownership

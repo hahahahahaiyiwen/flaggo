@@ -1,0 +1,75 @@
+{
+  "name": "application-telemetry-forwarded-logs",
+  "scenarios": [],
+  "invariant": "One authorized OTLP append for SDK and ordinary logs; acknowledgement does not imply projection or application.",
+  "otlpProfile": "flaggo.otlp-http",
+  "otlpProfileVersion": "2.0.0",
+  "otlpSignal": "logs",
+  "request": {
+    "method": "POST",
+    "path": "/v1/logs",
+    "headers": { "Content-Type": "application/json" },
+    "body": {
+      "resourceLogs": [
+        {
+          "resource": { "attributes": [
+            { "key": "flaggo.tenant", "value": { "stringValue": "local" } },
+            { "key": "flaggo.application", "value": { "stringValue": "sender" } },
+            { "key": "flaggo.environment", "value": { "stringValue": "test" } },
+            { "key": "service.name", "value": { "stringValue": "client" } },
+            { "key": "service.version", "value": { "stringValue": "A" } }
+          ] },
+          "scopeLogs": [
+            {
+              "scope": { "name": "@flaggo/sdk" },
+              "logRecords": [{
+                "timeUnixNano": "1796094000000000000",
+                "traceId": "01010101010101010101010101010101",
+                "spanId": "0202020202020202",
+                "eventName": "flaggo.decision.received",
+                "attributes": [
+                  { "key": "flaggo.signal", "value": { "stringValue": "decision.received" } },
+                  { "key": "flaggo.decision.id", "value": { "stringValue": "018f5f9e-768f-4f86-8f79-79f83285c95f" } },
+                  { "key": "flaggo.contract.name", "value": { "stringValue": "timeoutMs" } },
+                  { "key": "flaggo.contract.digest", "value": { "stringValue": "sha256:948b6b62047d2be57ce53fb0a9c190abc642b151ef4620adcebfabc54afde870" } },
+                  { "key": "flaggo.executable.digest", "value": { "stringValue": "sha256:9874d61abe74c44a1b2b6a5169540b6a881778c82a7767b1a1e3447538e6bf0d" } },
+                  { "key": "flaggo.input.attributes.json", "value": { "stringValue": "{\"request\":{\"id\":\"r-17\",\"tags\":[\"fast\",\"mobile\"]},\"hint\":null,\"interactive\":true,\"attempt\":2}" } },
+                  { "key": "flaggo.result.json", "value": { "stringValue": "500" } },
+                  { "key": "flaggo.result.hash", "value": { "stringValue": "sha256:0604cd3138feed202ef293e062da2f4720f77a05d25ee036a7a01c9cfcdd1f0a" } },
+                  { "key": "flaggo.evaluation.source", "value": { "stringValue": "default" } }
+                ]
+              }]
+            },
+            {
+              "scope": { "name": "sender.http" },
+              "logRecords": [{
+                "timeUnixNano": "1796094000100000000",
+                "traceId": "01010101010101010101010101010101",
+                "spanId": "0202020202020202",
+                "eventName": "request.completed",
+                "attributes": [{ "key": "http.response.status_code", "value": { "intValue": "200" } }]
+              }]
+            }
+          ]
+        },
+        {
+          "resource": { "attributes": [
+            { "key": "flaggo.tenant", "value": { "stringValue": "local" } },
+            { "key": "flaggo.application", "value": { "stringValue": "sender" } },
+            { "key": "flaggo.environment", "value": { "stringValue": "test" } },
+            { "key": "service.name", "value": { "stringValue": "client" } }
+          ] },
+          "scopeLogs": [{
+            "scope": { "name": "sender.http" },
+            "logRecords": [{
+              "timeUnixNano": "1796094000200000000",
+              "eventName": "request.completed",
+              "attributes": [{ "key": "http.response.status_code", "value": { "intValue": "504" } }]
+            }]
+          }]
+        }
+      ]
+    }
+  },
+  "expected": { "status": 200, "headers": { "Content-Type": "application/json" }, "body": {} }
+}

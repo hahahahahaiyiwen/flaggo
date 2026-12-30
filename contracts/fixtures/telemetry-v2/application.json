@@ -1,0 +1,118 @@
+{
+  "authority": { "tenant": "local", "application": "sender", "environment": "test" },
+  "targets": {
+    "R1": { "contractName": "maxRetries", "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3" },
+    "R2": { "contractName": "maxRetries", "contractDigest": "sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f" },
+    "T1": { "contractName": "timeoutMs", "contractDigest": "sha256:948b6b62047d2be57ce53fb0a9c190abc642b151ef4620adcebfabc54afde870" },
+    "C1": { "contractName": "concurrency", "contractDigest": "sha256:ce99cde7e89b6afe1a66b14b626751d8253dfc7ae9a5ba32a6b8518e9c84179f" }
+  },
+  "definitions": {
+    "T1": {
+      "name": "timeoutMs", "expression_syntax": "flaggo.cel/v1",
+      "attributes": [
+        { "name": "request", "schema": {
+          "type": "object", "additionalProperties": false,
+          "properties": { "id": { "type": "string" }, "tags": { "type": "array", "items": { "type": "string" } } }
+        } },
+        { "name": "hint", "schema": { "type": "null" } },
+        { "name": "interactive", "schema": { "type": "boolean" } },
+        { "name": "attempt", "schema": { "type": "integer" } },
+        { "name": "region", "schema": { "type": "string" } }
+      ],
+      "result": { "schema": { "type": "integer", "minimum": 1 }, "default": 500 }
+    },
+    "C1": {
+      "name": "concurrency", "expression_syntax": "flaggo.cel/v1", "attributes": [],
+      "result": { "schema": { "type": "integer", "minimum": 0, "maximum": 3 }, "default": 1 }
+    }
+  },
+  "releases": { "A": ["R1", "T1"], "B": ["R2", "T1", "C1"] },
+  "sdk": {
+    "target": "T1",
+    "serializedRequest": {
+      "attributes": {
+        "request": { "id": "r-17", "tags": ["fast", "mobile"] },
+        "hint": null, "interactive": true, "attempt": 2, "_random": 0.25
+      },
+      "currentExposure": { "exposureId": "earlier" }
+    },
+    "callerMutationAfterSend": { "path": "/attributes/request/tags/0", "value": "changed" },
+    "attempts": [503, 200],
+    "expectedReceipts": 1,
+    "invalidInputJson": ["null", "[]", "{\"_random\":0.1}", "{\"x\":1,\"x\":2}", "{\"x\":NaN}", "{\"request\":"]
+  },
+  "reads": {
+    "sources": {
+      "request.completed": { "signal": "log", "instrumentationScope": "sender.http", "signalName": "request.completed", "metricKind": null, "metricUnit": null, "parentSpanName": null },
+      "checkout": { "signal": "log", "instrumentationScope": "sender.web", "signalName": "checkout", "metricKind": null, "metricUnit": null, "parentSpanName": null },
+      "private.audit": { "signal": "log", "instrumentationScope": "sender.audit", "signalName": "private.audit", "metricKind": null, "metricUnit": null, "parentSpanName": null },
+      "flaggo.decision.received": { "signal": "log", "instrumentationScope": "@flaggo/sdk", "signalName": "flaggo.decision.received", "metricKind": null, "metricUnit": null, "parentSpanName": null },
+      "private.completed": { "signal": "log", "instrumentationScope": "sender.audit", "signalName": "request.completed", "metricKind": null, "metricUnit": null, "parentSpanName": null }
+    },
+    "observations": [
+      { "id": "a", "source": "request.completed", "origin": "backend-reported", "release": "A" },
+      { "id": "b", "source": "request.completed", "origin": "backend-reported", "release": null },
+      { "id": "c", "source": "checkout", "origin": "browser-reported", "target": "R1", "release": "A" },
+      { "id": "d", "source": "checkout", "origin": "browser-reported", "target": "R2", "release": "B" },
+      { "id": "e", "source": "private.audit", "origin": "backend-reported", "release": "A" },
+      { "id": "f", "source": "flaggo.decision.received", "origin": "backend-reported", "target": "T1", "release": "A" },
+      { "id": "g", "source": "request.completed", "origin": "browser-reported", "target": "R2", "release": "B" },
+      { "id": "h", "source": "request.completed", "origin": "backend-reported", "environment": "prod", "release": "A" },
+      { "id": "i", "source": "private.completed", "origin": "backend-reported", "release": "A" }
+    ],
+    "grant": {
+      "backendSources": ["request.completed", "flaggo.decision.received"],
+      "browserBindings": [{ "source": "checkout", "target": "R1" }]
+    },
+    "cases": [
+      { "name": "discover", "filter": {}, "visible": ["a", "b", "c", "f"], "sources": ["request.completed", "checkout", "flaggo.decision.received"] },
+      { "name": "exact", "filter": { "target": "R1" }, "visible": ["c"] },
+      { "name": "release", "filter": { "release": "A" }, "visible": ["a", "c", "f"] },
+      { "name": "combined", "filter": { "source": "checkout", "target": "R1", "release": "A" }, "visible": ["c"] },
+      { "name": "receipt-only", "filter": { "target": "T1" }, "visible": ["f"] },
+      { "name": "unmapped", "filter": { "source": "request.completed" }, "visible": ["a", "b"] },
+      { "name": "no-match", "filter": { "release": "unknown-release" }, "visible": [] },
+      { "name": "different-digest", "filter": { "source": "checkout", "target": "R2" }, "error": "denied" },
+      { "name": "forbidden-source", "filter": { "source": "private.audit" }, "error": "denied" },
+      { "name": "cross-scope", "filter": { "environment": "prod" }, "error": "denied" }
+    ],
+    "savedQueryCases": [
+      { "limits": { "maxRows": 2 }, "rows": 2, "truncated": false },
+      { "limits": { "maxRowBytes": 85 }, "rows": 1, "truncated": true },
+      { "limits": { "maxRowBytes": 84 }, "error": "byte-limit" },
+      { "fault": "deadline", "error": "timeout" },
+      { "fault": "unavailable", "error": "store" }
+    ]
+  },
+  "activity": {
+    "epochUnixNano": "1796094000000000000",
+    "receipts": [
+      { "id": "a1", "release": "A", "target": "R1", "eventHour": 0, "inboxHour": 0 },
+      { "id": "a2", "release": "A", "target": "T1", "eventHour": 0, "inboxHour": 0 },
+      { "id": "b1", "release": "B", "target": "R2", "eventHour": 1, "inboxHour": 1 },
+      { "id": "b2", "release": "B", "target": "T1", "eventHour": 1, "inboxHour": 1 },
+      { "id": "b3", "release": "B", "target": "C1", "eventHour": 1, "inboxHour": 1 },
+      { "id": "b4", "release": "B", "target": "R2", "eventHour": 23, "inboxHour": 23 },
+      { "id": "b5", "release": "B", "target": "T1", "eventHour": 23, "inboxHour": 23 },
+      { "id": "b6", "release": "B", "target": "C1", "eventHour": 23, "inboxHour": 23 },
+      { "id": "a1", "release": "A", "target": "R1", "eventHour": 0, "inboxHour": 24 },
+      { "id": "a1", "release": "A", "target": "R1", "eventHour": 24, "inboxHour": 24 },
+      { "id": "a3", "release": "A", "target": "R1", "eventHour": null, "inboxHour": 24 },
+      { "id": "a4", "release": "A", "target": "R1", "eventHour": 0, "inboxHour": 24 },
+      { "id": "wrong-scope", "environment": "prod", "release": "A", "target": "R1", "eventHour": 24, "inboxHour": 24 },
+      { "id": "wrong-name", "contractName": "timeoutMs", "release": "A", "target": "R1", "eventHour": 24, "inboxHour": 24 },
+      { "id": "late-projection", "release": "A", "target": "R1", "eventHour": 0, "inboxHour": 24, "projectedHour": 50 },
+      { "id": "a5", "release": null, "target": "R1", "eventHour": 25, "inboxHour": 25 },
+      { "id": "a6", "release": "A", "target": "R1", "eventHour": 99, "inboxHour": 26 }
+    ],
+    "passes": [
+      { "hour": 0, "active": ["R1", "T1"] },
+      { "hour": 1, "active": ["R1", "R2", "T1", "C1"] },
+      { "hour": 24, "active": ["R2", "T1", "C1"], "lastSeenHour": { "R1": 0, "R2": 23, "T1": 23, "C1": 23 } },
+      { "hour": 25, "active": ["R1", "R2", "T1", "C1"] },
+      { "hour": 26, "active": ["R1", "R2", "T1", "C1"], "lastSeenHour": { "R1": 26, "R2": 23, "T1": 23, "C1": 23 } },
+      { "hour": 49, "active": ["R1"] },
+      { "hour": 50, "active": [] }
+    ]
+  }
+}

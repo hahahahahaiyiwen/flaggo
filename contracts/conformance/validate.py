@@ -45,6 +45,8 @@ SCHEMA_FILES = [
     "deployment-models-v3.schema.json",
     "problem-details-v4.schema.json",
     "telemetry-events-v1.schema.json",
+    "telemetry-events-v2.schema.json",
+    "telemetry-query-result-v1.schema.json",
     "otlp-http-profile-v2.schema.json",
     "service-observability-profile-v1.schema.json",
     "evidence-value-v1.schema.json",
@@ -1665,6 +1667,98 @@ def validate_v3_identities(fixtures: list[dict], rep: Report) -> None:
             )
 
 
+def receipt_inputs(event: dict, registry: Registry) -> dict:
+    """JSON Schema contentSchema is annotation-only; check the embedded JSON too."""
+    schema = "telemetry-events-v2.schema.json"
+    validator_for_ref(schema, registry).validate(event)
+    if int(event.get("timeUnixNano", "0")) >= 2**64:
+        raise ValueError("OTLP event time exceeds uint64")
+    errors = flaggo_event_semantic_errors(event)
+    if errors:
+        raise ValueError("; ".join(errors))
+    inputs = strict_json_loads(event["attributes"]["flaggo.input.attributes.json"])
+    validator_for_ref(schema + "#/$defs/DecisionInputs", registry).validate(inputs)
+    return inputs
+
+
+def receipt_event(record: dict) -> dict:
+    attributes = {item["key"]: item["value"]["stringValue"] for item in record["attributes"]}
+    if len(attributes) != len(record["attributes"]):
+        raise ValueError("duplicate SDK log attribute")
+    event = {"eventName": record["eventName"], "attributes": attributes}
+    if "timeUnixNano" in record:
+        event["timeUnixNano"] = record["timeUnixNano"]
+    return event
+
+
+def validate_application_telemetry(registry: Registry, rep: Report) -> set[Path]:
+    root = FIXTURES_DIR / "telemetry-v2"
+    corpus = load_json(root / "application.json")
+    saved = load_json(root / "saved-result.json")
+    schema = "telemetry-query-result-v1.schema.json"
+    validate_body(saved, schema, registry, rep, "telemetry result")
+    rep.check(saved["scope"]["authority"] == corpus["authority"], "telemetry result scope mismatch")
+    row_bytes = sum(
+        len(json.dumps(row, separators=(",", ":"), ensure_ascii=False).encode())
+        for row in saved["rows"]
+    )
+    rep.check(
+        row_bytes == saved["rowBytes"] <= saved["limits"]["maxRowBytes"]
+        and len(saved["rows"]) <= saved["limits"]["maxRows"],
+        "telemetry result exceeds limits or misreports bytes",
+    )
+    for alias, source in corpus["reads"]["sources"].items():
+        validate_body(source, schema + "#/$defs/Source", registry, rep, alias)
+
+    for alias, target in corpus["targets"].items():
+        validate_body(target, schema + "#/$defs/Target", registry, rep, alias)
+        if alias in corpus["definitions"]:
+            contract = dict(corpus["definitions"][alias], authority=corpus["authority"])
+        else:
+            deploy = load_json(FIXTURES_DIR / "management-v5" / f"deploy-{alias.lower()}.json")
+            contract = deploy["request"]["body"]
+        validate_body(contract, "management-models-v5.schema.json#/$defs/DecisionContract", registry, rep, alias)
+        rep.check(
+            contract["authority"] == corpus["authority"]
+            and contract["name"] == target["contractName"]
+            and contract_digest(contract) == target["contractDigest"],
+            f"{alias}: inconsistent release binding",
+        )
+
+    sdk = corpus["sdk"]
+    validate_body(sdk["serializedRequest"], "runtime-models-v4.schema.json#/$defs/RuntimeInput", registry, rep, "SDK request")
+    expected = {k: v for k, v in sdk["serializedRequest"]["attributes"].items() if k != "_random"}
+    export = load_json(root / "forwarded-logs.json")["request"]["body"]
+    receipts = [
+        record for resource in export["resourceLogs"] for group in resource["scopeLogs"]
+        if group["scope"]["name"] == "@flaggo/sdk" for record in group["logRecords"]
+    ]
+    rep.check(len(receipts) == sdk["expectedReceipts"] == 1, "expected one receipt after transport retries")
+    for record in receipts:
+        try:
+            event = receipt_event(record)
+            inputs = receipt_inputs(event, registry)
+        except Exception as exc:  # noqa: BLE001
+            rep.fail(f"invalid SDK receipt: {exc}")
+            continue
+        rep.check(
+            canonical_json_bytes(inputs) == canonical_json_bytes(expected),
+            "receipt differs from serialized application attributes",
+        )
+        attrs = event["attributes"]
+        target = corpus["targets"][sdk["target"]]
+        executable = {"contractDigest": target["contractDigest"], "kind": "rules", "rules": []}
+        rep.check(
+            attrs["flaggo.contract.name"] == target["contractName"]
+            and attrs["flaggo.contract.digest"] == target["contractDigest"]
+            and attrs["flaggo.executable.digest"] == "sha256:" + hashlib.sha256(canonical_json_bytes(executable)).hexdigest()
+            and attrs["flaggo.evaluation.source"] == "default"
+            and strict_json_loads(attrs["flaggo.result.json"]) == corpus["definitions"][sdk["target"]]["result"]["default"],
+            "receipt does not match the target and default executable",
+        )
+    return {(root / name).resolve() for name in ("application.json", "saved-result.json")}
+
+
 def validate_evidence_corpora(registry: Registry, rep: Report) -> set[Path]:
     scalar_path = FIXTURES_DIR / "evidence-value-v1.json"
     result_path = FIXTURES_DIR / "evidence-query-result-v1.json"
@@ -1773,6 +1867,7 @@ def main() -> int:
 
     registry = build_registry(rep)
     capability_paths = validate_evidence_corpora(registry, rep)
+    capability_paths.update(validate_application_telemetry(registry, rep))
     validate_telemetry_schema(rep)
     validate_canonicalization_vectors(rep)
     validate_management_digests(registry, rep)

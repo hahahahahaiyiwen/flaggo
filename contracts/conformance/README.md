@@ -34,6 +34,20 @@ alternate `formattedRules` against those digests and checks their canonical
 text. This keeps CEL parsing in the production compiler, not a Python
 whitespace rewriter.
 
+The [application telemetry vectors](../fixtures/telemetry-v2/) stage the
+[push-only mapping](../otel/README.md#staged-application-telemetry).
+`forwarded-logs.json` is replayable through the fixture server. The other
+files are worker vectors, not HTTP exchanges. `validate.py` checks the
+embedded snapshot, default execution, scoped digests and saved result.
+`test_telemetry_v2.py` cross-checks retry/mutation, restricted visibility,
+SQLite row limits and activity. Source and target aliases expand to full
+selectors and exact identities; hours are offsets from `epochUnixNano`,
+not timestamps. Receipt order is inbox order; absent `projectedHour` means
+immediate projection. `savedQueryCases` override the saved limits or specify
+adapter faults. The Rust tests check envelope authorization and portable
+scope/cell encoding. Live projection, fault injection and SDK delivery must
+be exercised by the implementing adapters (#116, #117).
+
 Install and run:
 
 ```powershell
