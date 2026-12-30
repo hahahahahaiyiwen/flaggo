@@ -9,7 +9,7 @@ use flaggo_analysis_domain::{
         TargetedProposal, VersionObservation, WorkingObjective,
     },
 };
-use flaggo_analysis_workspace::WorkspaceFileSystem;
+use flaggo_analysis_workspace::{WorkspaceFileSystem, runs::ReportHistory};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ pub struct Turn {
     pub declaration: Option<String>,
     pub remaining: TimeDelta,
     pub remaining_attempts: u32,
+    /// From `OpenRun::actual_wait` at resumption, not the scheduled delay.
     pub actual_wait: Option<TimeDelta>,
     pub minimum_delay: TimeDelta,
     pub default_delay: TimeDelta,
@@ -41,13 +42,12 @@ pub trait AnalystSession: Send {
 }
 
 #[async_trait]
-pub trait AnalystTools: Send + Sync {
+pub trait AnalystTools: ReportHistory {
     async fn objective(&self) -> Result<Option<WorkingObjective>, AnalysisError>;
     async fn revise_objective(
         &self,
         interpretation: Interpretation,
     ) -> Result<WorkingObjective, AnalysisError>;
-    async fn latest_report(&self) -> Result<Option<(RoundAttempt, RoundReport)>, AnalysisError>;
     async fn list_decisions(&self) -> Result<Vec<VersionObservation>, AnalysisError>;
     /// Fetch the exact definition, serving identity and ordered executable rules.
     async fn get_policy(

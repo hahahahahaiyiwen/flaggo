@@ -22,7 +22,12 @@ still describe the shipped worker.
   reuse. Return a completed result or uncertainty, never a second grant for
   an existing reservation.
 - Append objective revisions and reports with their source attempts. Commit
-  a report, the latest-report pointer and the next round or finish together.
+  the immutable `CommittedReport`, latest-attempt pointer and next round or
+  finish together. An observation stores both its start and its due time.
+  `ReportHistory` lets leases and analyst tools read one report per call:
+  `None` selects the latest, `Some(attempt)` selects that exact record.
+  Follow `previous` back to the first report, stopping at `None`. Never
+  substitute the latest report for an unknown or foreign attempt.
   Keep notes and prior evidence across runs. `RunProgress` describes these
   transitions, not a required journal format or a concurrency mechanism.
 - Before submission verify the objective revision, observed targets and

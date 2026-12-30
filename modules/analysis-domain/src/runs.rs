@@ -172,6 +172,14 @@ pub struct RoundReport {
     pub next: NextStep,
 }
 
+/// The host links reports in workspace commit order, including across runs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CommittedReport {
+    pub attempt: RoundAttempt,
+    pub previous: Option<RoundAttempt>,
+    pub report: RoundReport,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum RunEnd {
     Concluded,

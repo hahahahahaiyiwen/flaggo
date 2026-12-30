@@ -2,12 +2,12 @@
 
 use crate::{WorkspaceFileSystem, sha256_digest};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use flaggo_analysis_domain::{
     AnalysisAuthority, AnalysisContractIdentity, AnalysisError,
     runs::{
-        AdmissionReceipt, RoundAttempt, RoundId, RoundReport, RunEnd, RunId, TargetedProposal,
-        VersionObservation, WorkingObjective,
+        AdmissionReceipt, CommittedReport, Lifecycle, RoundAttempt, RoundId, RoundReport, RunEnd,
+        RunId, TargetedProposal, VersionObservation, WorkingObjective,
     },
 };
 use flaggo_contract::{AnalysisCandidateProvenance, ExecutableRule, digests::is_sha256_digest};
@@ -45,9 +45,16 @@ impl ApplicationClaim {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OpenRun {
     pub round: RoundId,
+    pub observation_started_at: Option<DateTime<Utc>>,
     pub ready_at: DateTime<Utc>,
     pub deadline: DateTime<Utc>,
     pub remaining_attempts: u32,
+}
+
+impl OpenRun {
+    pub fn actual_wait(&self, resumed_at: DateTime<Utc>) -> Option<TimeDelta> {
+        self.observation_started_at.map(|start| resumed_at - start)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -74,7 +81,7 @@ pub enum RoundTransition {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RunProgress {
     pub slot: RunSlot,
-    pub latest_report: Option<(RoundAttempt, RoundReport)>,
+    pub latest_report: Option<RoundAttempt>,
 }
 
 impl RunProgress {
@@ -89,7 +96,7 @@ impl RunProgress {
                 return Err(AnalysisError::workspace("cannot reopen a finished run"));
             }
         }
-        if run.round.number.get() != 1 {
+        if run.round.number.get() != 1 || run.observation_started_at.is_some() {
             return Err(AnalysisError::workspace(
                 "expected the first round of a new run",
             ));
@@ -98,13 +105,14 @@ impl RunProgress {
         Ok(())
     }
 
+    /// Append the returned record under its attempt atomically with this checkpoint.
     pub fn commit_round(
         &mut self,
         attempt: RoundAttempt,
         report: RoundReport,
         transition: RoundTransition,
         completed_at: DateTime<Utc>,
-    ) -> Result<(), AnalysisError> {
+    ) -> Result<CommittedReport, AnalysisError> {
         let RunSlot::Open(run) = &mut self.slot else {
             return Err(AnalysisError::workspace("no open run"));
         };
@@ -130,12 +138,16 @@ impl RunProgress {
                     .number
                     .checked_add(1)
                     .ok_or_else(|| AnalysisError::workspace("round number overflow"))?;
+                run.observation_started_at = Some(completed_at);
                 run.ready_at = at;
             }
             RoundTransition::End(reason) => self.end(&attempt.round.run, reason, completed_at)?,
         }
-        self.latest_report = Some((attempt, report));
-        Ok(())
+        Ok(CommittedReport {
+            previous: self.latest_report.replace(attempt.clone()),
+            attempt,
+            report,
+        })
     }
 
     /// Interruption or exhaustion between reports leaves the prior handoff intact.
@@ -281,6 +293,8 @@ impl SealedProposal {
         if record.manifest_digest != self.manifest_digest
             || record.receipt.contract_name != self.target().name
             || record.receipt.contract_digest != self.target().digest
+            || !is_sha256_digest(&record.receipt.executable_digest)
+            || (record.receipt.created && record.receipt.lifecycle_state != Lifecycle::Candidate)
         {
             return Err(AnalysisError::ProposalConflict(
                 "admission binding mismatch".into(),
@@ -311,9 +325,19 @@ pub trait ApplicationWorkspaces: Send + Sync {
     ) -> Result<Arc<dyn ApplicationLease>, AnalysisError>;
 }
 
+#[async_trait]
+pub trait ReportHistory: Send + Sync {
+    /// Read one committed report in this workspace. None selects the latest;
+    /// follow `previous` or supply an exact attempt. Reject foreign identities.
+    async fn report(
+        &self,
+        attempt: Option<&RoundAttempt>,
+    ) -> Result<Option<CommittedReport>, AnalysisError>;
+}
+
 /// All writes require this live claim. Release revokes derived capabilities too.
 #[async_trait]
-pub trait ApplicationLease: Send + Sync {
+pub trait ApplicationLease: ReportHistory {
     fn claim(&self) -> &ApplicationClaim;
     async fn release(&self) -> Result<(), AnalysisError>;
     async fn progress(&self) -> Result<RunProgress, AnalysisError>;

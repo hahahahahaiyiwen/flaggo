@@ -46,8 +46,8 @@ waiting. Neither a catalog change nor a receipt starts a new run.
 | --- | --- | --- |
 | Idle and due | Acquire the application claim | Open a new run, first round, fresh analyst session and bounded time and attempt budgets |
 | Ready | Reserve an attempt before invoking the analyst | Charge one attempt. On failure, retry the same round with a new attempt if budget remains |
-| Report with `Observe` | Commit the assessment and expected evidence | Advance the round and persist its earliest start. Use the host default when no delay is supplied; reject out-of-range requests |
-| Waiting | Due before deadline with attempts left | Resume the same run and supply the elapsed wait. Reuse conversation context if available |
+| Report with `Observe` | Commit the assessment and expected evidence | Advance the round and persist both observation start (report completion) and earliest resumption. Resolve an omitted delay using the current default; reject out-of-range requests |
+| Waiting | Due before deadline with attempts left | Resume the same run. Supply actual resumption time minus observation start, regardless of changes to scheduling defaults |
 | Report with `Conclude` | Commit the assessment before the deadline | Finish as `Concluded`, even on the last permitted attempt |
 | Deadline reached, no attempt left for continuation, or wait would reach the deadline | Close the run | `BudgetExhausted` |
 | Explicit interruption | Close the run without manufacturing a report | `Interrupted` |
@@ -62,8 +62,9 @@ actual exposure and outcomes rather than assume admission meant activation
 or application. Run completion does not depend on any of those events.
 
 The [analyst](../../../modules/analysis-agent/src/adaptive.rs) receives
-attempt-scoped files and tools. It can inspect the latest assessment and
-working objective, revise the interpretation, list versions, inspect exact
+attempt-scoped files and tools. It can read one report by exact attempt or
+start at the latest and follow previous attempts across rounds and runs.
+It can inspect and revise the working objective, list versions, inspect exact
 policies, discover telemetry and run Python with bounded, authorized SQL.
 It can propose rules for **one explicit target per call**, not mutate a
 policy. Retaining a policy or reporting insufficient evidence is a valid
@@ -154,8 +155,11 @@ inside Analysis. A successful admission is not activation.
 
 Use a distinct proposal ID as Management v5 `cycleId` for each submission,
 not the run or round ID. Keep the original `attemptId` on retry. Reconcile
-pending seals even across run boundaries. A matching local receipt ends
-recovery; a mismatched receipt or manifest is a conflict. Record definitive
+pending seals even across run boundaries. Only a valid matching local receipt
+ends recovery. Both fresh and stored receipts require a valid executable
+digest and `candidate` state when newly created. Replays may also report
+`active` or `inactive`. Treat invalid receipts and mismatched bindings as
+conflicts, not successful admissions. Record definitive
 rejections. Leave uncertain results pending. If submission permission is
 withdrawn, stop retrying until authorized: denial does not establish whether
 an earlier request succeeded. An exact retry may report an already active

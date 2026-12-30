@@ -7,14 +7,14 @@ use flaggo_analysis_application::runs::{
 use flaggo_analysis_domain::{
     AnalysisAuthority, AnalysisContractIdentity, AnalysisError,
     runs::{
-        AdmissionReceipt, Assessment, Interpretation, Judgment, Lifecycle, Measure, NextStep,
-        ObjectiveOrigin, RoundAttempt, RoundId, RoundReport, RunEnd, RunId, ServingVersion,
-        TargetedProposal, VersionObservation, WorkingObjective,
+        AdmissionReceipt, Assessment, CommittedReport, Interpretation, Judgment, Lifecycle,
+        Measure, NextStep, ObjectiveOrigin, RoundAttempt, RoundId, RoundReport, RunEnd, RunId,
+        ServingVersion, TargetedProposal, VersionObservation, WorkingObjective,
     },
 };
 use flaggo_analysis_workspace::runs::{
-    ApplicationClaim, FinishedRun, OpenRun, ProposalManifest, RoundTransition, RunProgress,
-    RunSlot, SealedProposal,
+    AdmissionRecord, ApplicationClaim, FinishedRun, OpenRun, ProposalManifest, ReportHistory,
+    RoundTransition, RunProgress, RunSlot, SealedProposal,
 };
 use serde_json::{Value, json};
 use std::{collections::VecDeque, sync::Mutex};
@@ -64,6 +64,7 @@ fn run() -> OpenRun {
             },
             number: 1.try_into().unwrap(),
         },
+        observation_started_at: None,
         ready_at: hour(0),
         deadline: hour(2),
         remaining_attempts: 3,
@@ -281,7 +282,7 @@ fn a_catalog_change_mid_round_is_context_not_a_restart() {
     let transition = schedule()
         .after_round(&open, &report.next, hour(1))
         .unwrap();
-    progress
+    let committed = progress
         .commit_round(attempt.clone(), report.clone(), transition, hour(1))
         .unwrap();
     let RunSlot::Open(next) = progress.slot else {
@@ -289,7 +290,135 @@ fn a_catalog_change_mid_round_is_context_not_a_restart() {
     };
     assert_eq!(next.round.run, attempt.round.run);
     assert_eq!(next.deadline, open.deadline);
-    assert_eq!(progress.latest_report, Some((attempt, report)));
+    assert_eq!(progress.latest_report, Some(attempt));
+    assert_eq!(committed.report, report);
+}
+
+#[test]
+fn recovery_measures_wait_from_commit_not_the_new_default_or_due_time() {
+    let open = run();
+    let start = hour(1);
+    assert_eq!(open.actual_wait(start), None);
+    let mut progress = RunProgress {
+        slot: RunSlot::Open(open.clone()),
+        latest_report: None,
+    };
+    let report = prediction();
+    let transition = schedule().after_round(&open, &report.next, start).unwrap();
+    let attempt = RoundAttempt {
+        round: open.round,
+        attempt_id: "first".into(),
+    };
+    progress
+        .commit_round(attempt, report, transition, start)
+        .unwrap();
+
+    let bytes = serde_json::to_vec(&progress).unwrap();
+    let restored: RunProgress = serde_json::from_slice(&bytes).unwrap();
+    let policy = Schedule {
+        default_delay: TimeDelta::minutes(15),
+        ..schedule()
+    };
+    let resumed_at = start + TimeDelta::minutes(8);
+    assert_eq!(
+        policy.plan(&restored.slot, resumed_at).unwrap(),
+        RunPlan::Resume
+    );
+    let RunSlot::Open(run) = restored.slot else {
+        panic!("expected waiting round")
+    };
+    assert_eq!(run.ready_at, start + TimeDelta::minutes(5));
+    assert_eq!(run.actual_wait(resumed_at), Some(TimeDelta::minutes(8)));
+}
+
+struct History<'a> {
+    claim: &'a ApplicationClaim,
+    progress: &'a RunProgress,
+    reports: &'a [CommittedReport],
+}
+
+#[async_trait::async_trait]
+impl ReportHistory for History<'_> {
+    async fn report(
+        &self,
+        attempt: Option<&RoundAttempt>,
+    ) -> Result<Option<CommittedReport>, AnalysisError> {
+        let Some(key) = attempt.or(self.progress.latest_report.as_ref()) else {
+            return Ok(None);
+        };
+        self.claim.require_run(&key.round.run)?;
+        Ok(self
+            .reports
+            .iter()
+            .find(|entry| &entry.attempt == key)
+            .cloned())
+    }
+}
+
+#[tokio::test]
+async fn fresh_analyst_can_follow_an_unrelated_handoff_back_to_the_r1_prediction() {
+    let first = run();
+    let mut progress = RunProgress {
+        slot: RunSlot::Open(first.clone()),
+        latest_report: None,
+    };
+    let r1 = prediction();
+    let first_attempt = RoundAttempt {
+        round: first.round.clone(),
+        attempt_id: "first".into(),
+    };
+    let wait = schedule().after_round(&first, &r1.next, hour(0)).unwrap();
+    let earlier = progress
+        .commit_round(first_attempt.clone(), r1.clone(), wait, hour(0))
+        .unwrap();
+    let RunSlot::Open(second) = &progress.slot else {
+        panic!("expected second round")
+    };
+    let second_attempt = RoundAttempt {
+        round: second.round.clone(),
+        attempt_id: "second".into(),
+    };
+    let mut r2 = prediction();
+    r2.assessment.versions = vec![version("R2", 1)];
+    r2.assessment.expected_effect = "No change to B".into();
+    r2.assessment.uncertainty = "Release B has little traffic".into();
+    r2.next = NextStep::Conclude;
+    let finish = schedule().after_round(second, &r2.next, hour(1)).unwrap();
+    let later = progress
+        .commit_round(second_attempt, r2.clone(), finish, hour(1))
+        .unwrap();
+
+    let bytes = serde_json::to_vec(&(progress, [earlier, later])).unwrap();
+    let (mut restored, records): (RunProgress, Vec<CommittedReport>) =
+        serde_json::from_slice(&bytes).unwrap();
+    let claim = ApplicationClaim {
+        scope: scope(),
+        workspace_id: first.round.run.workspace_id.clone(),
+        epoch: 2,
+    };
+    let mut fresh = run();
+    fresh.round.run.run_id = "run-2".into();
+    fresh.ready_at = hour(2);
+    fresh.deadline = hour(4);
+    restored.open(&claim, fresh).unwrap();
+    let history = History {
+        claim: &claim,
+        progress: &restored,
+        reports: &records,
+    };
+    let latest = history.report(None).await.unwrap().unwrap();
+    assert_eq!(latest.report, r2);
+    let previous = history
+        .report(latest.previous.as_ref())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(previous.attempt, first_attempt);
+    assert_eq!(previous.report, r1);
+    assert!(previous.previous.is_none());
+    let mut foreign = first_attempt;
+    foreign.round.run.scope.environment = "prod".into();
+    assert!(history.report(Some(&foreign)).await.is_err());
 }
 
 #[test]
@@ -322,7 +451,7 @@ fn a_fresh_run_recovers_the_prediction_after_each_terminal_path() {
             report.assessment.judgment = Judgment::Retain;
         }
         let transition = policy.after_round(&first, &report.next, hour(0)).unwrap();
-        progress
+        let committed = progress
             .commit_round(attempt.clone(), report.clone(), transition, hour(0))
             .unwrap();
         if reason != RunEnd::Concluded {
@@ -359,8 +488,9 @@ fn a_fresh_run_recovers_the_prediction_after_each_terminal_path() {
             progress.end(&first.round.run, reason, at).unwrap();
         }
 
-        let checkpoint = serde_json::to_vec(&progress).unwrap();
-        let mut recovered: RunProgress = serde_json::from_slice(&checkpoint).unwrap();
+        let checkpoint = serde_json::to_vec(&(progress, committed)).unwrap();
+        let (mut recovered, entry): (RunProgress, CommittedReport) =
+            serde_json::from_slice(&checkpoint).unwrap();
         let RunSlot::Idle { last: Some(last) } = &recovered.slot else {
             panic!("expected finished run")
         };
@@ -379,8 +509,9 @@ fn a_fresh_run_recovers_the_prediction_after_each_terminal_path() {
         fresh.ready_at = hour(3);
         fresh.deadline = hour(5);
         recovered.open(&replacement, fresh).unwrap();
-        let (source, prior) = recovered.latest_report.unwrap();
-        assert_eq!(source, attempt);
+        assert_eq!(recovered.latest_report.as_ref(), Some(&entry.attempt));
+        assert_eq!(entry.attempt, attempt);
+        let prior = entry.report;
         assert_eq!(prior, report);
         let catalog = [version("R2", 3), version("R1", 0)];
         assert_eq!(prior.assessment.versions, catalog[1..]);
@@ -417,8 +548,7 @@ impl CandidateAdmission for ScriptedAdmission {
     }
 }
 
-#[tokio::test]
-async fn a_new_owner_can_only_reconcile_the_original_r1_submission() {
+fn r1_manifest() -> ProposalManifest {
     let fixture = management!("admit-r1");
     let body = &fixture["request"]["body"];
     let r1 = version("R1", 0);
@@ -426,19 +556,7 @@ async fn a_new_owner_can_only_reconcile_the_original_r1_submission() {
         round: run().round,
         attempt_id: "attempt-1".into(),
     };
-    let old = ApplicationClaim {
-        scope: scope(),
-        workspace_id: original.round.run.workspace_id.clone(),
-        epoch: 1,
-    };
-    let current = ApplicationClaim {
-        epoch: 2,
-        ..old.clone()
-    };
-    assert!(old.require_current(Some(&current)).is_err());
-    assert!(current.require_current(None).is_err());
-    current.require_current(Some(&current)).unwrap();
-    let mut manifest = ProposalManifest {
+    ProposalManifest {
         original,
         proposal_id: "cycle-7".into(),
         proposal: TargetedProposal {
@@ -452,7 +570,91 @@ async fn a_new_owner_can_only_reconcile_the_original_r1_submission() {
             dataset_digest: flaggo_analysis_workspace::sha256_digest(b"query-1 results"),
         }],
         artifact_digests: vec![],
+    }
+}
+
+#[tokio::test]
+async fn fresh_and_stored_receipts_must_obey_management_v5() {
+    let sealed =
+        SealedProposal::from_manifest(&serde_json::to_vec(&r1_manifest()).unwrap()).unwrap();
+    let created: AdmissionReceipt =
+        serde_json::from_value(management!("admit-r1")["expected"]["body"].clone()).unwrap();
+    let replay: AdmissionReceipt =
+        serde_json::from_value(management!("replay-r1")["expected"]["body"].clone()).unwrap();
+    for (receipt, valid) in [
+        (created.clone(), true),
+        (replay.clone(), true),
+        (
+            AdmissionReceipt {
+                lifecycle_state: Lifecycle::Inactive,
+                ..replay.clone()
+            },
+            true,
+        ),
+        (
+            AdmissionReceipt {
+                executable_digest: String::new(),
+                ..replay.clone()
+            },
+            false,
+        ),
+        (
+            AdmissionReceipt {
+                executable_digest: "sha256:bad".into(),
+                ..created.clone()
+            },
+            false,
+        ),
+        (
+            AdmissionReceipt {
+                created: true,
+                ..replay
+            },
+            false,
+        ),
+        (
+            AdmissionReceipt {
+                lifecycle_state: Lifecycle::Inactive,
+                ..created
+            },
+            false,
+        ),
+    ] {
+        let admission = ScriptedAdmission {
+            expected: serde_json::to_value(sealed.request()).unwrap(),
+            responses: Mutex::new(VecDeque::from([Ok(receipt.clone())])),
+        };
+        let record = AdmissionRecord {
+            manifest_digest: sealed.request().provenance.analysis_manifest_digest,
+            receipt,
+        };
+        let fresh = reconcile(&admission, &sealed, None).await;
+        let recovered = reconcile(&admission, &sealed, Some(record.clone())).await;
+        for result in [fresh, recovered] {
+            if valid {
+                assert_eq!(result.unwrap(), record);
+            } else {
+                assert!(matches!(result, Err(AdmissionFailure::Conflict(_))));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_owner_can_only_reconcile_the_original_r1_submission() {
+    let mut manifest = r1_manifest();
+    let old = ApplicationClaim {
+        scope: scope(),
+        workspace_id: manifest.original.round.run.workspace_id.clone(),
+        epoch: 1,
     };
+    let current = ApplicationClaim {
+        epoch: 2,
+        ..old.clone()
+    };
+    assert!(old.require_current(Some(&current)).is_err());
+    assert!(current.require_current(None).is_err());
+    current.require_current(Some(&current)).unwrap();
     let bytes = serde_json::to_vec(&manifest).unwrap();
     let sealed = SealedProposal::from_manifest(&bytes).unwrap();
     let digest = sealed.request().provenance.analysis_manifest_digest;
