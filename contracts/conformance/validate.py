@@ -1691,6 +1691,24 @@ def receipt_event(record: dict) -> dict:
     return event
 
 
+def json_values_equal(left, right) -> bool:
+    """Compare parsed JSON without imposing digest integer limits or equating true with 1."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(json_values_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(json_values_equal(a, b) for a, b in zip(left, right))
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    return left == right
+
+
+def compact_row_bytes(rows: list[dict]) -> int:
+    return sum(
+        len(json.dumps(row, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+        for row in rows
+    )
+
+
 def validate_application_telemetry(registry: Registry, rep: Report) -> set[Path]:
     root = FIXTURES_DIR / "telemetry-v2"
     corpus = load_json(root / "application.json")
@@ -1698,10 +1716,7 @@ def validate_application_telemetry(registry: Registry, rep: Report) -> set[Path]
     schema = "telemetry-query-result-v1.schema.json"
     validate_body(saved, schema, registry, rep, "telemetry result")
     rep.check(saved["scope"]["authority"] == corpus["authority"], "telemetry result scope mismatch")
-    row_bytes = sum(
-        len(json.dumps(row, separators=(",", ":"), ensure_ascii=False).encode())
-        for row in saved["rows"]
-    )
+    row_bytes = compact_row_bytes(saved["rows"])
     rep.check(
         row_bytes == saved["rowBytes"] <= saved["limits"]["maxRowBytes"]
         and len(saved["rows"]) <= saved["limits"]["maxRows"],
@@ -1742,7 +1757,7 @@ def validate_application_telemetry(registry: Registry, rep: Report) -> set[Path]
             rep.fail(f"invalid SDK receipt: {exc}")
             continue
         rep.check(
-            canonical_json_bytes(inputs) == canonical_json_bytes(expected),
+            json_values_equal(inputs, expected),
             "receipt differs from serialized application attributes",
         )
         attrs = event["attributes"]
@@ -1821,10 +1836,7 @@ def validate_evidence_corpora(registry: Registry, rep: Report) -> set[Path]:
         "saved canonical evidence result violates its versioned schema",
     )
     rep.check(
-        result["rowBytes"] == sum(
-            len(json.dumps(row, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
-            for row in result["rows"]
-        ),
+        result["rowBytes"] == compact_row_bytes(result["rows"]),
         "saved evidence row-byte accounting differs from the profile",
     )
     query = load_json(query_path)

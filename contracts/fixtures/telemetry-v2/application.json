@@ -101,9 +101,9 @@
       { "id": "a4", "release": "A", "target": "R1", "eventHour": 0, "inboxHour": 24 },
       { "id": "wrong-scope", "environment": "prod", "release": "A", "target": "R1", "eventHour": 24, "inboxHour": 24 },
       { "id": "wrong-name", "contractName": "timeoutMs", "release": "A", "target": "R1", "eventHour": 24, "inboxHour": 24 },
-      { "id": "late-projection", "release": "A", "target": "R1", "eventHour": 0, "inboxHour": 24, "projectedHour": 50 },
       { "id": "a5", "release": null, "target": "R1", "eventHour": 25, "inboxHour": 25 },
-      { "id": "a6", "release": "A", "target": "R1", "eventHour": 99, "inboxHour": 26 }
+      { "id": "a6", "release": "A", "target": "R1", "eventHour": 99, "inboxHour": 26 },
+      { "id": "late-projection", "release": "A", "target": "R1", "eventHour": 0, "inboxHour": 27, "projectedHour": 50 }
     ],
     "passes": [
       { "hour": 0, "active": ["R1", "T1"] },
@@ -112,7 +112,7 @@
       { "hour": 25, "active": ["R1", "R2", "T1", "C1"] },
       { "hour": 26, "active": ["R1", "R2", "T1", "C1"], "lastSeenHour": { "R1": 26, "R2": 23, "T1": 23, "C1": 23 } },
       { "hour": 49, "active": ["R1"] },
-      { "hour": 50, "active": [] }
+      { "hour": 50, "active": [], "lastSeenHour": { "R1": 26, "R2": 23, "T1": 23, "C1": 23 } }
     ]
   }
 }

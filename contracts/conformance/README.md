@@ -43,7 +43,9 @@ embedded snapshot, default execution, scoped digests and saved result.
 SQLite row limits and activity. Source and target aliases expand to full
 selectors and exact identities; hours are offsets from `epochUnixNano`,
 not timestamps. Receipt order is inbox order; absent `projectedHour` means
-immediate projection. `savedQueryCases` override the saved limits or specify
+immediate projection. Projection hours cannot decrease along this single
+checkpoint stream, even when event times arrive out of order.
+`savedQueryCases` override the saved limits or specify
 adapter faults. The Rust tests check envelope authorization and portable
 scope/cell encoding. Live projection, fault injection and SDK delivery must
 be exercised by the implementing adapters (#116, #117).

@@ -13,6 +13,13 @@ import validate
 ROOT = validate.FIXTURES_DIR / "telemetry-v2"
 
 
+def query_page_outcome(rows, limits):
+    page = rows[:limits["maxRows"]]
+    if validate.compact_row_bytes(page) > limits["maxRowBytes"]:
+        return {"error": "byte-limit"}
+    return {"rows": len(page), "truncated": len(rows) > len(page)}
+
+
 class ApplicationTelemetryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -42,10 +49,10 @@ class ApplicationTelemetryTests(unittest.TestCase):
         inputs = validate.receipt_inputs(event, self.registry)
         caller = deepcopy(sdk["serializedRequest"])
         del caller["attributes"]["_random"]
-        self.assertEqual(caller["attributes"], inputs)
+        self.assertTrue(validate.json_values_equal(caller["attributes"], inputs))
         mutation = sdk["callerMutationAfterSend"]
         validate.replace_pointer(caller, mutation["path"], mutation["value"])
-        self.assertNotEqual(caller["attributes"], inputs)
+        self.assertFalse(validate.json_values_equal(caller["attributes"], inputs))
         self.assertIsNone(inputs["hint"])
         self.assertNotIn("region", inputs)
         reads = self.corpus["reads"]
@@ -54,6 +61,18 @@ class ApplicationTelemetryTests(unittest.TestCase):
             (source["instrumentationScope"], source["signalName"], row["release"])
             for row in reads["observations"] if row["id"] in ("a", "b")
         ])
+
+    def test_receipt_preserves_large_integers_and_distinguishes_booleans(self):
+        record = self.export["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
+        event = validate.receipt_event(record)
+        for value in (-(2**63), 2**53, 2**63 - 1):
+            with self.subTest(value=value):
+                expected = {"attempt": value, "nested": [True]}
+                event["attributes"]["flaggo.input.attributes.json"] = json.dumps(expected)
+                actual = validate.receipt_inputs(event, self.registry)
+                self.assertTrue(validate.json_values_equal(actual, expected))
+                self.assertFalse(validate.json_values_equal(actual, dict(expected, attempt=value + 1)))
+                self.assertFalse(validate.json_values_equal(actual, dict(expected, nested=[1])))
 
     def test_malformed_filtered_or_reserved_inputs_are_not_complete_snapshots(self):
         record = self.export["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
@@ -140,12 +159,23 @@ class ApplicationTelemetryTests(unittest.TestCase):
             if "fault" in case:  # Fault injection belongs to the adapter suite.
                 continue
             limits = {**self.saved["limits"], **case.get("limits", {})}
-            page = rows[:limits["maxRows"]]
-            size = sum(len(json.dumps(row, separators=(",", ":")).encode()) for row in page)
-            if size > limits["maxRowBytes"]:
-                self.assertEqual("byte-limit", case["error"])
-            else:
-                self.assertEqual((case["rows"], case["truncated"]), (len(page), len(rows) > len(page)))
+            expected = {k: v for k, v in case.items() if k != "limits"}
+            self.assertEqual(expected, query_page_outcome(rows, limits))
+
+    def test_query_byte_limit_counts_utf8_not_ascii_escapes(self):
+        rows = [{"release": {"kind": "text", "value": "\u00e9"}}]
+        size = len(b'{"release":{"kind":"text","value":"\xc3\xa9"}}')
+        limits = {"maxRows": 1, "maxRowBytes": size}
+        self.assertEqual({"rows": 1, "truncated": False}, query_page_outcome(rows, limits))
+        limits["maxRowBytes"] -= 1
+        self.assertEqual({"error": "byte-limit"}, query_page_outcome(rows, limits))
+
+    def test_projection_follows_the_forward_checkpoint(self):
+        receipts = self.corpus["activity"]["receipts"]
+        projected = [r.get("projectedHour", r["inboxHour"]) for r in receipts]
+        self.assertEqual(projected, sorted(projected), "projection skipped an earlier inbox batch")
+        for receipt, hour in zip(receipts, projected):
+            self.assertLessEqual(receipt["inboxHour"], hour, receipt["id"])
 
     def test_activity_is_per_accepted_target_not_per_release_or_delivery(self):
         activity = self.corpus["activity"]
@@ -160,7 +190,9 @@ class ApplicationTelemetryTests(unittest.TestCase):
             last = {}
             for receipt in activity["receipts"]:
                 inbox = receipt["inboxHour"]
-                if receipt.get("projectedHour", inbox) > now or receipt.get("environment", environment) != environment:
+                if receipt.get("projectedHour", inbox) > now:
+                    break
+                if receipt.get("environment", environment) != environment:
                     continue
                 alias = receipt["target"]
                 name = targets[alias]["contractName"]
