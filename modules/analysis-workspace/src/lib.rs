@@ -9,6 +9,7 @@ mod identity;
 mod local;
 pub mod policy;
 mod provider;
+pub mod runs;
 
 pub use identity::{sha256_digest, workspace_id};
 #[cfg(feature = "local")]

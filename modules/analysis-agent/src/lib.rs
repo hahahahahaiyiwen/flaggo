@@ -5,6 +5,7 @@
 //! cycle state, or select a concrete model SDK.
 
 pub mod action;
+pub mod adaptive;
 pub mod context;
 #[cfg(feature = "copilot")]
 pub mod copilot;

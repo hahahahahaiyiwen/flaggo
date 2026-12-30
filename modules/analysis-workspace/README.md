@@ -6,6 +6,32 @@ recovery and relative artifact access. They do not require a host directory.
 Use `default-features = false` to consume these contracts without the local
 filesystem implementation, temporary-file dependency or local UUID allocation.
 
+## Staged application workspace
+
+[`runs`](src/runs.rs) specifies the [application lifecycle](../../docs/design/architecture/APPLICATION_ANALYSIS.md#run-and-round-lifecycle).
+It is not implemented by `LocalWorkspaceProvider`. The cycle contracts below
+still describe the shipped worker.
+
+- One stable workspace ID belongs to `(tenant, application, environment)`.
+  Serialize claims per scope and advance the epoch on replacement. Check the
+  live claim and current attempt inside each protected write, including file
+  writes and handoff publication. Revoke derived capabilities on release.
+  A stale claimant cannot publish even if the same run is still open.
+- Persist reservations before work. A lost attempt stays charged. Bind each
+  Python execution ID to its original source and attempt; reject conflicting
+  reuse. Return a completed result or uncertainty, never a second grant for
+  an existing reservation.
+- Append objective revisions and reports with their source attempts. Commit
+  a report, the latest-report pointer and the next round or finish together.
+  Keep notes and prior evidence across runs. `RunProgress` describes these
+  transitions, not a required journal format or a concurrency mechanism.
+- Before submission verify the objective revision, observed targets and
+  referenced immutable artifacts. Persist the exact manifest bytes and digest
+  under a unique proposal ID. Seal that snapshot, not the whole workspace.
+  Restore against the recorded digest, and bind each receipt to that digest
+  and exact target. Record an identical receipt once; never overwrite a
+  conflict. Do not export claims or epochs to Contract Service.
+
 ## Portable policy and codecs
 
 `flaggo_analysis_workspace::policy` is available without default features. Its

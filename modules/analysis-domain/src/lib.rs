@@ -2,6 +2,7 @@
 
 mod error;
 mod model;
+pub mod runs;
 
 pub use error::AnalysisError;
 pub use model::{

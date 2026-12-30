@@ -17,8 +17,9 @@ happened to requests, not by how many Candidates were activated.
 ## Stable identities, changing context
 
 - One `(tenant, application, environment)` owns its declared intent and one
-  persistent analysis workspace. Schedule rounds for that scope, not for each
-  contract. A round can span several bounded attempts and agent sessions.
+  persistent analysis workspace. Schedule bounded runs for that scope, not
+  for each contract. Each run contains one or more analyst-directed rounds.
+  An attempt is one execution of a round.
 - A scoped decision definition specifies its name, expression syntax, inputs,
   result constraints, default and optional authored rules. Remove `learning`.
   Semantic definition changes produce a new contract digest. Changing an
@@ -32,6 +33,41 @@ happened to requests, not by how many Candidates were activated.
   cannot distinguish callers at runtime. To branch on `applicationVersion`,
   for example, the bound contract must declare it and callers must supply it.
   Adding an input doesn't retrofit older clients.
+
+## Run and round lifecycle
+
+The [coordinator](../../../modules/analysis-application/src/runs.rs) discovers
+authorized applications independently of traffic and declared intent. It
+starts the first run when idle and later runs one cadence after the previous
+finish. There is at most one open run per application, including while
+waiting. Neither a catalog change nor a receipt starts a new run.
+
+| Current state | Event | Next state |
+| --- | --- | --- |
+| Idle and due | Acquire the application claim | Open a new run, first round, fresh analyst session and bounded time and attempt budgets |
+| Ready | Reserve an attempt before invoking the analyst | Charge one attempt. On failure, retry the same round with a new attempt if budget remains |
+| Report with `Observe` | Commit the assessment and expected evidence | Advance the round and persist its earliest start. Use the host default when no delay is supplied; reject out-of-range requests |
+| Waiting | Due before deadline with attempts left | Resume the same run and supply the elapsed wait. Reuse conversation context if available |
+| Report with `Conclude` | Commit the assessment before the deadline | Finish as `Concluded`, even on the last permitted attempt |
+| Deadline reached, no attempt left for continuation, or wait would reach the deadline | Close the run | `BudgetExhausted` |
+| Explicit interruption | Close the run without manufacturing a report | `Interrupted` |
+
+A busy claim defers work. Release the claim during waits. Loss of the
+process or session alone does not end the run: reclaim and read the
+[workspace checkpoint](../../../modules/analysis-workspace/README.md#staged-application-workspace).
+Every terminal path preserves committed objectives, reports, notes, evidence
+references, predictions and unresolved submissions. A fresh session can
+compare a prior R1 prediction with results after R2 appears. It must check
+actual exposure and outcomes rather than assume admission meant activation
+or application. Run completion does not depend on any of those events.
+
+The [analyst](../../../modules/analysis-agent/src/adaptive.rs) receives
+attempt-scoped files and tools. It can inspect the latest assessment and
+working objective, revise the interpretation, list versions, inspect exact
+policies, discover telemetry and run Python with bounded, authorized SQL.
+It can propose rules for **one explicit target per call**, not mutate a
+policy. Retaining a policy or reporting insufficient evidence is a valid
+assessment, independent of whether to observe again or conclude.
 
 ## Always interpret the objective
 
@@ -116,6 +152,15 @@ submission using the same sealed request or its receipt. Never regenerate
 rules or substitute a newer digest to recover it. Workspace fencing stays
 inside Analysis. A successful admission is not activation.
 
+Use a distinct proposal ID as Management v5 `cycleId` for each submission,
+not the run or round ID. Keep the original `attemptId` on retry. Reconcile
+pending seals even across run boundaries. A matching local receipt ends
+recovery; a mismatched receipt or manifest is a conflict. Record definitive
+rejections. Leave uncertain results pending. If submission permission is
+withdrawn, stop retrying until authorized: denial does not establish whether
+an earlier request succeeded. An exact retry may report an already active
+executable without activating it again.
+
 Contract Service owns authorization for submission and activation through
 the deployment's operation policy. Each actor needs permission for its own
 operation. No new application switch, per-digest enrollment or objective
@@ -163,7 +208,7 @@ application scope. Letters below stand for exact contract digests.
 | --- | --- |
 | [#111](https://github.com/hahahahahaiyiwen/flaggo/issues/111) Management and deployment | Both bindings, unchanged digest after intent changes, duplicate admission, invalid `learning`, wrong scope, conflicting retry and denied activation |
 | [#112](https://github.com/hahahahahaiyiwen/flaggo/issues/112) Telemetry and queries | Ordinary unmapped signals, receipt time boundaries above, unknown release, restricted sources, cross-scope denial and truncated results |
-| [#113](https://github.com/hahahahahaiyiwen/flaggo/issues/113) Analysis capabilities | Both objective walkthroughs, failed intent read, insufficient evidence, release change mid-round, stale claimant and exact sealed recovery |
+| [#113](https://github.com/hahahahahaiyiwen/flaggo/issues/113) Analysis capabilities | [Run scenarios](../../../modules/analysis-application/tests/application_runs.rs): objective revisions, failed intent read, abstention, rollout, all three endings, stale claim and exact recovery after denial |
 
 Review these interface artifacts together before implementing consumers.
 Use the same rollout vectors across the SDK, services and portable worker
