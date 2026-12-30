@@ -3,6 +3,7 @@ pub mod capabilities;
 pub mod contract_client;
 pub mod coordinator;
 pub mod observability;
+pub mod runs;
 
 pub use capabilities::CapabilityFactory;
 pub use coordinator::{
