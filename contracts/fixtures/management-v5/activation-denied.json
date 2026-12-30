@@ -1,0 +1,31 @@
+{
+  "name": "v5-activation-denied",
+  "scenarios": [],
+  "invariant": "With activation permission withdrawn the existing R1 mapping remains unchanged.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/DecisionExecutableActivationRequest",
+  "responseSchema": "problem-details-v4.schema.json",
+  "request": {
+    "method": "POST",
+    "path": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries/versions/sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3/executables/sha256:9f2681ca2850faa6ce2c7863df0ef74540145c942eb1f32e605545265b734b7e/activate",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "expectedActiveExecutableDigest": "sha256:a0d4512cec06351cc42f0f76e6c5fc5ae50080f80d37b0fa840ea1984c339952",
+      "expectedActiveStateVersion": 1,
+      "expectedCandidateStateVersion": 0
+    }
+  },
+  "expected": {
+    "status": 403,
+    "headers": {
+      "Content-Type": "application/problem+json",
+      "X-Flaggo-Correlation-Id": "v5-activation-denied"
+    },
+    "body": {
+      "status": 403,
+      "type": "https://flaggo.dev/problems/operation-forbidden",
+      "title": "Operation forbidden"
+    }
+  }
+}

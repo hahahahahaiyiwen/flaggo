@@ -1,0 +1,49 @@
+{
+  "name": "v5-admit-r1",
+  "scenarios": [],
+  "invariant": "Admit an inactive Candidate for R1 even though R2 is current.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/AnalysisCandidateSubmission",
+  "responseSchema": "management-models-v5.schema.json#/$defs/AnalysisCandidateResult",
+  "request": {
+    "method": "POST",
+    "path": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries/versions/sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3/candidates",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3",
+      "rules": [
+        {
+          "name": "retry",
+          "when": {
+            "expression": "true"
+          },
+          "return": {
+            "value": 2
+          }
+        }
+      ],
+      "provenance": {
+        "workspaceId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "cycleId": "cycle-7",
+        "attemptId": "attempt-1",
+        "analysisManifestDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  },
+  "expected": {
+    "status": 201,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-admit-r1"
+    },
+    "body": {
+      "contractName": "maxRetries",
+      "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3",
+      "executableDigest": "sha256:9f2681ca2850faa6ce2c7863df0ef74540145c942eb1f32e605545265b734b7e",
+      "lifecycleState": "candidate",
+      "createdAt": "2026-12-01T03:00:00Z",
+      "created": true
+    }
+  }
+}

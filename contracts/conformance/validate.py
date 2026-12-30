@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline conformance gate for the v4 management and runtime contracts."""
+"""Offline conformance gate for shipped and staged Flaggo contracts."""
 from __future__ import annotations
 
 import base64
@@ -40,6 +40,7 @@ SCHEMA_ID_PREFIX = "https://flaggo.dev/contracts/schemas/"
 SCHEMA_FILES = [
     "runtime-models-v4.schema.json",
     "management-models-v4.schema.json",
+    "management-models-v5.schema.json",
     "deployment-models-v3.schema.json",
     "problem-details-v4.schema.json",
     "telemetry-events-v1.schema.json",
@@ -52,6 +53,7 @@ SCHEMA_FILES = [
 OPENAPI_FILES = [
     "flaggo-runtime-v4.yaml",
     "flaggo-management-v4.yaml",
+    "flaggo-management-v5.yaml",
 ]
 FIXTURE_REQUIRED_KEYS = {"name", "invariant", "request", "expected"}
 DIGEST_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -59,7 +61,7 @@ RUNTIME_PATH_PATTERN = re.compile(
     r"^/v4/tenants/[^/]+/applications/[^/]+/environments/[^/]+/decision-contracts/[^/]+/versions/(?P<digest>sha256:[0-9a-f]{64})/decisions$"
 )
 EXACT_VERSION_PATH_PATTERN = re.compile(
-    r"^/v4/tenants/[^/]+/applications/[^/]+/environments/[^/]+/decision-contracts/[^/]+/versions/(?P<digest>sha256:[0-9a-f]{64})$"
+    r"^/v[45]/tenants/[^/]+/applications/[^/]+/environments/[^/]+/decision-contracts/[^/]+/versions/(?P<digest>sha256:[0-9a-f]{64})$"
 )
 
 

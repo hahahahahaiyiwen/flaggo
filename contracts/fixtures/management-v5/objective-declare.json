@@ -1,0 +1,27 @@
+{
+  "name": "v5-objective-declare",
+  "scenarios": [],
+  "invariant": "A supplied declaration replaces inferred intent as the source for interpretation.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/ApplicationObjective",
+  "responseSchema": "management-models-v5.schema.json#/$defs/ApplicationObjective",
+  "request": {
+    "method": "PUT",
+    "path": "/v5/tenants/local/applications/sender/environments/test/objective",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "declaration": "Improve successful interactive requests."
+    }
+  },
+  "expected": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-objective-declare"
+    },
+    "body": {
+      "declaration": "Improve successful interactive requests."
+    }
+  }
+}

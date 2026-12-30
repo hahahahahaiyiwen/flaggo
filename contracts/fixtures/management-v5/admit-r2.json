@@ -1,0 +1,49 @@
+{
+  "name": "v5-admit-r2",
+  "scenarios": [],
+  "invariant": "A second cycle in the same application may submit a distinct R2 Candidate while R1 is pending.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/AnalysisCandidateSubmission",
+  "responseSchema": "management-models-v5.schema.json#/$defs/AnalysisCandidateResult",
+  "request": {
+    "method": "POST",
+    "path": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries/versions/sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f/candidates",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "contractDigest": "sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f",
+      "rules": [
+        {
+          "name": "retry",
+          "when": {
+            "expression": "true"
+          },
+          "return": {
+            "value": 2
+          }
+        }
+      ],
+      "provenance": {
+        "workspaceId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "cycleId": "cycle-8",
+        "attemptId": "attempt-2",
+        "analysisManifestDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    }
+  },
+  "expected": {
+    "status": 201,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-admit-r2"
+    },
+    "body": {
+      "contractName": "maxRetries",
+      "contractDigest": "sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f",
+      "executableDigest": "sha256:2a3f945a40d996e26a16ce7f35bed8ef72708b0bc6251475aa9f69058ede2e05",
+      "lifecycleState": "candidate",
+      "createdAt": "2026-12-01T04:00:00Z",
+      "created": true
+    }
+  }
+}

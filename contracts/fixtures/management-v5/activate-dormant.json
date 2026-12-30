@@ -1,0 +1,62 @@
+{
+  "name": "v5-activate-dormant",
+  "scenarios": [],
+  "invariant": "R1 can still activate after dormancy without displacing the active R2 executable.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/DecisionExecutableActivationRequest",
+  "responseSchema": "management-models-v5.schema.json#/$defs/DecisionExecutableActivationResult",
+  "request": {
+    "method": "POST",
+    "path": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries/versions/sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3/executables/sha256:9f2681ca2850faa6ce2c7863df0ef74540145c942eb1f32e605545265b734b7e/activate",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "expectedActiveExecutableDigest": "sha256:a0d4512cec06351cc42f0f76e6c5fc5ae50080f80d37b0fa840ea1984c339952",
+      "expectedActiveStateVersion": 1,
+      "expectedCandidateStateVersion": 0
+    }
+  },
+  "expected": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-activate-dormant"
+    },
+    "body": {
+      "contractName": "maxRetries",
+      "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3",
+      "executable": {
+        "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3",
+        "executableDigest": "sha256:9f2681ca2850faa6ce2c7863df0ef74540145c942eb1f32e605545265b734b7e",
+        "lifecycleState": "active",
+        "stateVersion": 2,
+        "createdAt": "2026-12-01T03:00:00Z",
+        "activatedAt": "2026-12-02T04:00:00Z",
+        "executable": {
+          "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3",
+          "kind": "rules",
+          "rules": [
+            {
+              "name": "retry",
+              "when": {
+                "expression": "true"
+              },
+              "return": {
+                "value": 2
+              }
+            }
+          ]
+        },
+        "provenance": {
+          "workspaceId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cycleId": "cycle-7",
+          "attemptId": "attempt-1",
+          "analysisManifestDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source": "async-analysis"
+        }
+      },
+      "previousExecutableDigest": "sha256:a0d4512cec06351cc42f0f76e6c5fc5ae50080f80d37b0fa840ea1984c339952",
+      "supersededCandidateCount": 0
+    }
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "name": "v5-invalid",
+  "scenarios": [],
+  "invariant": "Reject removed learning, unrecognized properties, authored authority, implicit clears, guessed origins and unbound or empty proposals.",
+  "sdkLocal": true,
+  "schemaNegative": true,
+  "rejectedSamples": [
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/DecisionContract",
+      "body": {
+        "authority": {
+          "tenant": "local",
+          "application": "sender",
+          "environment": "test"
+        },
+        "name": "maxRetries",
+        "expression_syntax": "flaggo.cel/v1",
+        "attributes": [],
+        "result": {
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "default": 1
+        },
+        "learning": {}
+      }
+    },
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/DecisionContract",
+      "body": {
+        "authority": {
+          "tenant": "local",
+          "application": "sender",
+          "environment": "test"
+        },
+        "name": "maxRetries",
+        "expression_syntax": "flaggo.cel/v1",
+        "attributes": [],
+        "result": {
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "default": 1
+        },
+        "objective": "more"
+      }
+    },
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/DecisionContractDefinition",
+      "body": {
+        "authority": {
+          "tenant": "local",
+          "application": "sender",
+          "environment": "test"
+        },
+        "name": "maxRetries",
+        "expression_syntax": "flaggo.cel/v1",
+        "attributes": [],
+        "result": {
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "default": 1
+        }
+      }
+    },
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/DecisionContractDefinition",
+      "body": {
+        "name": "maxRetries",
+        "expression_syntax": "flaggo.cel/v1",
+        "attributes": [],
+        "result": {
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5
+          },
+          "default": 1
+        },
+        "learning": {}
+      }
+    },
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/ApplicationObjective",
+      "body": {}
+    },
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/ApplicationObjective",
+      "body": {
+        "declaration": "   "
+      }
+    },
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/ApplicationObjective",
+      "body": {
+        "declaration": null,
+        "origin": "inferred"
+      }
+    },
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/AnalysisCandidateSubmission",
+      "body": {
+        "rules": [
+          {
+            "name": "retry",
+            "when": {
+              "expression": "true"
+            },
+            "return": {
+              "value": 2
+            }
+          }
+        ],
+        "provenance": {
+          "workspaceId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cycleId": "cycle-7",
+          "attemptId": "attempt-1",
+          "analysisManifestDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    },
+    {
+      "schemaRef": "management-models-v5.schema.json#/$defs/AnalysisCandidateSubmission",
+      "body": {
+        "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3",
+        "rules": [],
+        "provenance": {
+          "workspaceId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cycleId": "cycle-7",
+          "attemptId": "attempt-1",
+          "analysisManifestDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    }
+  ],
+  "request": {
+    "method": "VALIDATE",
+    "path": "flaggo://management-v5"
+  },
+  "expected": {}
+}

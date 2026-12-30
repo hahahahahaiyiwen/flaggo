@@ -25,6 +25,78 @@ contracts/
 The fixture manifest indexes the current conformance scenarios. SDK and service
 implementations use these artifacts as the shared wire authority.
 
+## Staged management v5 (not served yet)
+
+The [target OpenAPI](openapi/flaggo-management-v5.yaml),
+[management models](schemas/management-models-v5.schema.json) and
+[golden exchanges](fixtures/management-v5/) specify the management part of
+[application-level analysis](../docs/design/architecture/APPLICATION_ANALYSIS.md).
+They are offline conformance and generation inputs, **not** a second server
+implementation. The shipped management and runtime contracts below remain v4.
+
+All paths here are relative to
+`/v5/tenants/{tenant}/applications/{application}/environments/{environment}`.
+
+### Owner intent and working objective
+
+`PUT /objective` replaces the original owner declaration, for example
+`{"declaration":"Improve successful interactive requests."}`. The response
+and subsequent `GET /objective` return that text, not an analyst summary.
+`{"declaration":null}` explicitly clears it; omitting the field, sending a
+blank string or supplying analyst-owned fields is invalid. Repeating the same
+replacement is idempotent. After an uncertain write, read before retrying
+to avoid blindly replacing a later owner's change.
+
+| Successful read | Analysis workspace action (not a management write) |
+| --- | --- |
+| No declaration, including after clear | Infer and formalize a working goal, record its origin and rationale, and automatically adopt it. |
+| Declaration appears or changes | Preserve the original words. Replace the prior interpretation with one based on the declaration, even if a working goal already exists. |
+| Same declaration, new evidence | Reassess measures, guardrails, assumptions and gaps without rewriting the declaration. |
+
+Analysis reads and updates the effective interpretation through its own
+workspace capabilities (#113). Failed reads are not clears. A goal is neither
+a deployment field nor a condition for admission or activation.
+
+### Two releases of one decision
+
+1. Validate each manifest file as `DecisionContractDefinition`. Inject the
+   manifest authority once to form `DecisionContract`. Both reject `learning`.
+   Keep the v4 semantic normalization and SHA-256 digest of the canonical
+   scoped definition, including ordered authored rules. Descriptions, intent,
+   observation times, schedule and release identity are not digest inputs.
+2. In [R1](fixtures/management-v5/binding-r1.json) and
+   [R2](fixtures/management-v5/binding-r2.json), `definition` is the content
+   of the single referenced file. Increasing the retry bound from 3 to 5
+   changes the digest. The same `flaggo.deploy/v2` and `flaggo.runtime-config/v2`
+   formats pin each release independently. Keep using the runtime v4 route.
+3. Page through `GET /decision-contract-catalog` to discover **both** versions
+   and their active executable digests. Fetch definitions by exact version.
+   Listing is live, not a release inventory, traffic signal or permission.
+4. Submit sealed rules and provenance to the exact version's `candidates`
+   route. The body digest must match the route even on first submission.
+   `workspaceId` and `cycleId` identify one proposal within this application.
+   Use distinct cycle IDs for separate proposals even within one round.
+   Neither changing the URL alone nor rewriting both digests can move an
+   existing admission. An exact retry returns its current lifecycle without
+   reactivating it.
+5. [Activate R2](fixtures/management-v5/activate-r2.json) while R1 is pending.
+   Compare [R1 activation after dormancy](fixtures/management-v5/activate-dormant.json)
+   with [withdrawn activation permission](fixtures/management-v5/activation-denied.json).
+   These are alternatives from the same pending state. Dormancy stops new
+   analysis proposals, not submitted work. Denial or a stale lifecycle token
+   leaves both versions unchanged. Losing submission permission alone does
+   not revoke the activation worker's independent permission.
+
+At cutover, point the management input in the
+[SDK generator](../packages/sdk-typescript/scripts/generate.mjs) at v5.
+Replace learning/evidence authoring types with `DecisionContractDefinition`
+and `DecisionContract`, expose `ApplicationObjective` and `ContractVersionCatalog`,
+and bind `AnalysisCandidateSubmission` to its target. Update the
+[deployment helper](../examples/contract-deployment.mjs), adaptive worker and
+both Tetris examples together with service consumers. Do not change the
+deployment, runtime or problem schema inputs, or select a management version
+at runtime.
+
 ## Deployment and runtime configuration
 
 [`deployment-models-v3.schema.json`](schemas/deployment-models-v3.schema.json)
