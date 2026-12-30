@@ -1,0 +1,58 @@
+{
+  "name": "v5-activate-r2",
+  "scenarios": [],
+  "invariant": "Activate R2 without superseding the pending R1 Candidate.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/DecisionExecutableActivationRequest",
+  "responseSchema": "management-models-v5.schema.json#/$defs/DecisionExecutableActivationResult",
+  "request": {
+    "method": "POST",
+    "path": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries/versions/sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f/executables/sha256:2a3f945a40d996e26a16ce7f35bed8ef72708b0bc6251475aa9f69058ede2e05/activate",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "expectedActiveExecutableDigest": "sha256:fe12c3886f73faf0324e785af8f3a9535be86483b95610739602e51826a57a04",
+      "expectedActiveStateVersion": 1,
+      "expectedCandidateStateVersion": 0
+    }
+  },
+  "expected": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-activate-r2"
+    },
+    "body": {
+      "contractName": "maxRetries",
+      "contractDigest": "sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f",
+      "executable": {
+        "contractDigest": "sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f",
+        "executableDigest": "sha256:2a3f945a40d996e26a16ce7f35bed8ef72708b0bc6251475aa9f69058ede2e05",
+        "lifecycleState": "active",
+        "stateVersion": 2,
+        "createdAt": "2026-12-01T04:00:00Z",
+        "activatedAt": "2026-12-01T04:01:00Z",
+        "executable": {
+          "contractDigest": "sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f",
+          "kind": "rules",
+          "rules": [
+            {
+              "name": "retry",
+              "when": { "expression": "true" },
+              "return": { "value": 2 }
+            }
+          ]
+        },
+        "provenance": {
+          "workspaceId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "cycleId": "cycle-8",
+          "attemptId": "attempt-2",
+          "analysisManifestDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "source": "async-analysis"
+        }
+      },
+      "previousExecutableDigest": "sha256:fe12c3886f73faf0324e785af8f3a9535be86483b95610739602e51826a57a04",
+      "supersededCandidateCount": 0
+    }
+  }
+}

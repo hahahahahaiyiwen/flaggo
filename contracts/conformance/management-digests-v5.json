@@ -1,0 +1,114 @@
+{
+  "vectors": [
+    {
+      "name": "required-order-in-input-items-and-result",
+      "contractDigest": "sha256:4d9bde2aa5f1cb7def9d43630ce2c76443dbb15d7479824837c3feebd3db2a68",
+      "contracts": [
+        {
+          "authority": { "tenant": "local", "application": "sender", "environment": "test" },
+          "name": "maxRetries",
+          "expression_syntax": "flaggo.cel/v1",
+          "attributes": [
+            {
+              "name": "context",
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["history", "level"],
+                "properties": {
+                  "history": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["a", "b"],
+                      "properties": { "a": { "type": "integer" }, "b": { "type": "integer" } }
+                    }
+                  },
+                  "level": { "type": "integer" }
+                }
+              }
+            }
+          ],
+          "result": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["a", "b"],
+              "properties": { "a": { "type": "integer" }, "b": { "type": "integer" } }
+            },
+            "default": { "a": 0, "b": 1 }
+          }
+        },
+        {
+          "authority": { "tenant": "local", "application": "sender", "environment": "test" },
+          "name": "maxRetries",
+          "expression_syntax": "flaggo.cel/v1",
+          "attributes": [
+            {
+              "name": "context",
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["level", "history"],
+                "properties": {
+                  "history": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["b", "a"],
+                      "properties": { "a": { "type": "integer" }, "b": { "type": "integer" } }
+                    }
+                  },
+                  "level": { "type": "integer" }
+                }
+              }
+            }
+          ],
+          "result": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["b", "a"],
+              "properties": { "a": { "type": "integer" }, "b": { "type": "integer" } }
+            },
+            "default": { "a": 0, "b": 1 }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cel-predicate-and-return-formatting",
+      "contractDigest": "sha256:0c3fc54fa5fa486e039b01198e0f27a7de253069cb9eea74ebb9fee7d1b32922",
+      "contracts": [
+        {
+          "authority": { "tenant": "local", "application": "sender", "environment": "test" },
+          "name": "maxRetries",
+          "expression_syntax": "flaggo.cel/v1",
+          "attributes": [{ "name": "level", "schema": { "type": "integer" } }],
+          "result": {
+            "schema": { "type": "integer", "minimum": 0, "maximum": 3 },
+            "default": 1
+          },
+          "authoredExecutable": {
+            "rules": [
+              {
+                "name": "retry",
+                "when": { "expression": "attributes.level > 0" },
+                "return": { "expression": "1 + 1" }
+              }
+            ]
+          }
+        }
+      ],
+      "formattedRules": [
+        {
+          "name": "retry",
+          "when": { "expression": " (attributes.level>0) " },
+          "return": { "expression": " (1+  1) " }
+        }
+      ]
+    }
+  ]
+}

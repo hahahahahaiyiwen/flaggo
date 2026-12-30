@@ -1,0 +1,27 @@
+{
+  "name": "v5-objective-clear",
+  "scenarios": [],
+  "invariant": "Clearing the declaration resumes inference without disabling learning or changing a contract.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/ApplicationObjective",
+  "responseSchema": "management-models-v5.schema.json#/$defs/ApplicationObjective",
+  "request": {
+    "method": "PUT",
+    "path": "/v5/tenants/local/applications/sender/environments/test/objective",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "declaration": null
+    }
+  },
+  "expected": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-objective-clear"
+    },
+    "body": {
+      "declaration": null
+    }
+  }
+}

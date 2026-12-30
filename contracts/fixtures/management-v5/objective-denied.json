@@ -1,0 +1,22 @@
+{
+  "name": "v5-objective-denied",
+  "scenarios": [],
+  "invariant": "A denied read is not evidence that the declaration was cleared.",
+  "responseSchema": "problem-details-v4.schema.json",
+  "request": {
+    "method": "GET",
+    "path": "/v5/tenants/local/applications/sender/environments/test/objective"
+  },
+  "expected": {
+    "status": 403,
+    "headers": {
+      "Content-Type": "application/problem+json",
+      "X-Flaggo-Correlation-Id": "v5-objective-denied"
+    },
+    "body": {
+      "status": 403,
+      "type": "https://flaggo.dev/problems/operation-forbidden",
+      "title": "Operation forbidden"
+    }
+  }
+}

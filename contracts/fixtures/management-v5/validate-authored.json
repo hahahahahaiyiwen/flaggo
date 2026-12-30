@@ -1,0 +1,51 @@
+{
+  "name": "v5-validate-authored",
+  "scenarios": [],
+  "invariant": "An authored rule over a declared runtime attribute contributes to the scoped digest without learning fields.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/DecisionContract",
+  "responseSchema": "management-models-v5.schema.json#/$defs/DecisionContractValidationResult",
+  "request": {
+    "method": "POST",
+    "path": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries/validate",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "authority": {
+        "tenant": "local",
+        "application": "sender",
+        "environment": "test"
+      },
+      "name": "maxRetries",
+      "expression_syntax": "flaggo.cel/v1",
+      "attributes": [
+        { "name": "interactive", "schema": { "type": "boolean" } }
+      ],
+      "result": {
+        "schema": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "default": 1
+      },
+      "authoredExecutable": {
+        "rules": [
+          {
+            "name": "retry",
+            "when": { "expression": "attributes.interactive" },
+            "return": { "value": 2 }
+          }
+        ]
+      }
+    }
+  },
+  "expected": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-validate-authored"
+    },
+    "body": {
+      "status": "valid",
+      "contractDigest": "sha256:bf9ba53bcbbed6daa436343fe047e8b1787cefdc5f83ca77e8a33f55d03532c5",
+      "issues": []
+    }
+  }
+}

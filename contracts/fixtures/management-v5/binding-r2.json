@@ -1,0 +1,56 @@
+{
+  "name": "v5-binding-r2",
+  "scenarios": [],
+  "invariant": "The release binding pins R2, not an application objective or a current pointer.",
+  "requestSchema": "deployment-models-v3.schema.json#/$defs/DeploymentManifest",
+  "responseSchema": "deployment-models-v3.schema.json#/$defs/RuntimeConfiguration",
+  "sdkLocal": true,
+  "definition": {
+    "name": "maxRetries",
+    "expression_syntax": "flaggo.cel/v1",
+    "attributes": [],
+    "result": {
+      "schema": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5
+      },
+      "default": 1
+    }
+  },
+  "request": {
+    "method": "GENERATE",
+    "path": "flaggo://deployment",
+    "body": {
+      "format": "flaggo.deploy/v2",
+      "authority": {
+        "tenant": "local",
+        "application": "sender",
+        "environment": "test"
+      },
+      "contracts": [
+        "maxRetries.decision-contract.json"
+      ]
+    }
+  },
+  "expected": {
+    "body": {
+      "format": "flaggo.runtime-config/v2",
+      "authority": {
+        "tenant": "local",
+        "application": "sender",
+        "environment": "test"
+      },
+      "services": {
+        "contractServiceUrl": "http://127.0.0.1:5101",
+        "decisionServiceUrl": "http://127.0.0.1:5102",
+        "otlpIngestionUrl": "http://127.0.0.1:5103"
+      },
+      "bindings": {
+        "maxRetries": {
+          "contractDigest": "sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f"
+        }
+      }
+    }
+  }
+}

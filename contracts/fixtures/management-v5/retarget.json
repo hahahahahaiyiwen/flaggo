@@ -1,0 +1,46 @@
+{
+  "name": "v5-retarget",
+  "scenarios": [],
+  "invariant": "Moving a sealed R1 submission to the R2 route is not a retry.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/AnalysisCandidateSubmission",
+  "responseSchema": "problem-details-v4.schema.json",
+  "request": {
+    "method": "POST",
+    "path": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries/versions/sha256:80c9b91db9f64b76036b2787bffde8fc56efc5bc1fc7e020cc0b87342632ac8f/candidates",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3",
+      "rules": [
+        {
+          "name": "retry",
+          "when": {
+            "expression": "true"
+          },
+          "return": {
+            "value": 2
+          }
+        }
+      ],
+      "provenance": {
+        "workspaceId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "cycleId": "cycle-7",
+        "attemptId": "attempt-1",
+        "analysisManifestDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  },
+  "expected": {
+    "status": 409,
+    "headers": {
+      "Content-Type": "application/problem+json",
+      "X-Flaggo-Correlation-Id": "v5-retarget"
+    },
+    "body": {
+      "status": 409,
+      "type": "https://flaggo.dev/problems/contract-resource-mismatch",
+      "title": "Contract resource mismatch"
+    }
+  }
+}

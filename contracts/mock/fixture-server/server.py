@@ -32,13 +32,14 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 CONTRACTS = Path(__file__).resolve().parents[2]
-FIXTURES_DIR = CONTRACTS / "fixtures"
+MANIFEST = CONTRACTS / "conformance" / "fixture-manifest-v1.json"
 SCHEMAS_DIR = CONTRACTS / "schemas"
 FIXTURE_HEADER = "X-Flaggo-Fixture"
 SCHEMA_ID_PREFIX = "https://flaggo.dev/contracts/schemas/"
 SCHEMA_FILES = [
     "runtime-models-v4.schema.json",
     "management-models-v4.schema.json",
+    "management-models-v5.schema.json",
     "problem-details-v4.schema.json",
 ]
 
@@ -87,9 +88,8 @@ def request_schema_errors(body, schema_ref: str) -> list:
 def load_fixtures() -> None:
     load_schema_registry()
     FIXTURES.clear()
-    for path in sorted(FIXTURES_DIR.rglob("*.json")):
-        with path.open(encoding="utf-8") as fh:
-            fx = json.load(fh)
+    for case in strict_json_loads(MANIFEST.read_bytes())["cases"]:
+        fx = strict_json_loads((CONTRACTS / case["file"]).read_bytes())
         # Native Protobuf fixtures execute against the real Rust ingestion receiver.
         if fx.get("sdkLocal") or fx.get("schemaNegative"):
             continue

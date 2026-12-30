@@ -3,7 +3,7 @@
 `validate.py` performs the offline executable-contract gate:
 
 - validates the versioned Draft 2020-12 schemas;
-- parses both OpenAPI 3.1 documents and resolves local references;
+- parses the shipped and staged OpenAPI 3.1 documents and resolves local references;
 - requires every fixture to be indexed exactly once;
 - checks fixture methods, paths, statuses, and secured-operation coverage;
 - validates positive request/response bodies and rejects negative samples;
@@ -19,7 +19,20 @@
   RFC 3339 values;
 - verifies RFC 8785 canonicalization vectors;
 - requires correlation headers on HTTP fixtures; and
-- verifies consistent contract and executable identities in v4 fixtures.
+- verifies consistent contract and executable identities in the versioned fixtures.
+
+The [management v5 vectors](../fixtures/management-v5/) are staged interface
+examples, not a live-host suite. `test_management_v5.py` cross-checks their
+OpenAPI schema bindings, authored inputs, digest identities and exact-target
+retries. The negative exchanges describe expected server behavior for the
+implementation issues; replaying a fixture does not prove persistence.
+
+The [v5 digest vectors](management-digests-v5.json) pin the same scoped
+digests in Python and Rust. Python checks schema normalization on definitions
+with canonical CEL. The `flaggo-expression` compiler test also validates the
+alternate `formattedRules` against those digests and checks their canonical
+text. This keeps CEL parsing in the production compiler, not a Python
+whitespace rewriter.
 
 Install and run:
 

@@ -1,0 +1,65 @@
+{
+  "name": "v5-deploy-r1",
+  "scenarios": [],
+  "invariant": "Bind the release definition to the manifest authority and deploy R1 without learning fields.",
+  "requestSchema": "management-models-v5.schema.json#/$defs/DecisionContract",
+  "responseSchema": "management-models-v5.schema.json#/$defs/DecisionContractVersion",
+  "request": {
+    "method": "PUT",
+    "path": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "authority": {
+        "tenant": "local",
+        "application": "sender",
+        "environment": "test"
+      },
+      "name": "maxRetries",
+      "expression_syntax": "flaggo.cel/v1",
+      "attributes": [],
+      "result": {
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "default": 1
+      }
+    }
+  },
+  "expected": {
+    "status": 201,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-deploy-r1",
+      "Location": "/v5/tenants/local/applications/sender/environments/test/decision-contracts/maxRetries/versions/sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3"
+    },
+    "body": {
+      "name": "maxRetries",
+      "contractDigest": "sha256:c8789ab37be84090dc74390de1c91590d1b388649c462da7bdc945aff2a84eb3",
+      "status": "ready",
+      "acceptedAt": "2026-12-01T01:00:00Z",
+      "activeExecutableDigest": "sha256:a0d4512cec06351cc42f0f76e6c5fc5ae50080f80d37b0fa840ea1984c339952",
+      "contract": {
+        "authority": {
+          "tenant": "local",
+          "application": "sender",
+          "environment": "test"
+        },
+        "name": "maxRetries",
+        "expression_syntax": "flaggo.cel/v1",
+        "attributes": [],
+        "result": {
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
+          },
+          "default": 1
+        }
+      }
+    }
+  }
+}

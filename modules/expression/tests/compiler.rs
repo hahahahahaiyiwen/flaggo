@@ -480,6 +480,42 @@ fn type_checking_does_not_serialize_unrelated_numeric_schema_bounds() {
 }
 
 #[test]
+fn management_v5_equivalent_definitions_share_the_published_digest() {
+    let compiler = ExpressionCompiler::default();
+    let corpus: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../contracts/conformance/management-digests-v5.json"
+    ))
+    .unwrap();
+    for vector in corpus["vectors"].as_array().unwrap() {
+        let expected = vector["contractDigest"].as_str().unwrap();
+        for input in vector["contracts"].as_array().unwrap() {
+            let contract: DecisionContract = serde_json::from_value(input.clone()).unwrap();
+            let check = |definition: &DecisionContract| {
+                let result = validation::validate_contract(definition, Some(&compiler)).unwrap();
+                assert_eq!(
+                    result.contract_digest.as_deref(),
+                    Some(expected),
+                    "{}: {:?}",
+                    vector["name"],
+                    result.issues
+                );
+            };
+            check(&contract);
+            if let Some(rules) = vector.get("formattedRules") {
+                let mut formatted = contract.clone();
+                formatted.authored_executable.as_mut().unwrap().rules =
+                    serde_json::from_value(rules.clone()).unwrap();
+                check(&formatted);
+                assert_eq!(
+                    digests::canonicalize_expressions(&formatted, &compiler).unwrap(),
+                    contract
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn production_adapter_validates_and_normalizes_contract_identities() {
     let compiler = ExpressionCompiler::default();
     let contract = contract();

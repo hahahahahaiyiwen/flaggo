@@ -1,0 +1,20 @@
+{
+  "name": "v5-objective-absent",
+  "scenarios": [],
+  "invariant": "Inferred working intent is not returned as an owner declaration.",
+  "responseSchema": "management-models-v5.schema.json#/$defs/ApplicationObjective",
+  "request": {
+    "method": "GET",
+    "path": "/v5/tenants/local/applications/sender/environments/test/objective"
+  },
+  "expected": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Flaggo-Correlation-Id": "v5-objective-absent"
+    },
+    "body": {
+      "declaration": null
+    }
+  }
+}
