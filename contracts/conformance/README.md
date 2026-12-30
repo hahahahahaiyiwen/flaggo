@@ -27,6 +27,13 @@ OpenAPI schema bindings, authored inputs, digest identities and exact-target
 retries. The negative exchanges describe expected server behavior for the
 implementation issues; replaying a fixture does not prove persistence.
 
+The [v5 digest vectors](management-digests-v5.json) pin the same scoped
+digests in Python and Rust. Python checks schema normalization on definitions
+with canonical CEL. The `flaggo-expression` compiler test also validates the
+alternate `formattedRules` against those digests and checks their canonical
+text. This keeps CEL parsing in the production compiler, not a Python
+whitespace rewriter.
+
 Install and run:
 
 ```powershell

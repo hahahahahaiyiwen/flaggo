@@ -61,9 +61,14 @@ a deployment field nor a condition for admission or activation.
 
 1. Validate each manifest file as `DecisionContractDefinition`. Inject the
    manifest authority once to form `DecisionContract`. Both reject `learning`.
-   Keep the v4 semantic normalization and SHA-256 digest of the canonical
-   scoped definition, including ordered authored rules. Descriptions, intent,
-   observation times, schedule and release identity are not digest inputs.
+   For the [scoped digest](conformance/management-digests-v5.json), sort
+   attributes by name. In every attribute and result schema, follow
+   `properties` and `items` recursively, remove descriptions and sort each
+   `required` array by ascending UTF-16 code units. Remove rule descriptions
+   and canonicalize CEL predicates and return expressions with `flaggo.cel/v1`.
+   Preserve rule order and literal arrays, including defaults. Hash the
+   RFC 8785 canonical JSON with SHA-256. Intent, observation times, schedule
+   and release identity are not digest inputs.
 2. In [R1](fixtures/management-v5/binding-r1.json) and
    [R2](fixtures/management-v5/binding-r2.json), `definition` is the content
    of the single referenced file. Increasing the retry bound from 3 to 5

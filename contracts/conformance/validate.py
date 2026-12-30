@@ -35,6 +35,7 @@ CANONICALIZATION_VECTORS = (
     CONTRACTS / "conformance" / "canonicalization-vectors-v1.json"
 )
 STRICT_JSON_VECTORS = CONTRACTS / "conformance" / "strict-json-vectors-v1.json"
+MANAGEMENT_DIGEST_VECTORS = CONTRACTS / "conformance" / "management-digests-v5.json"
 
 SCHEMA_ID_PREFIX = "https://flaggo.dev/contracts/schemas/"
 SCHEMA_FILES = [
@@ -1238,6 +1239,8 @@ def normalize_contract(contract: dict) -> dict:
 
     def normalize_schema(schema: dict) -> None:
         schema.pop("description", None)
+        if "required" in schema:
+            schema["required"].sort(key=lambda name: name.encode("utf-16-be"))
         if isinstance(schema.get("items"), dict):
             normalize_schema(schema["items"])
         for property_schema in schema.get("properties", {}).values():
@@ -1273,8 +1276,27 @@ def normalize_contract(contract: dict) -> dict:
 
 
 def contract_digest(contract: dict) -> str:
+    """Digest a scoped definition whose CEL expressions are already canonical."""
     canonical = canonical_json_bytes(normalize_contract(contract))
     return f"sha256:{hashlib.sha256(canonical).hexdigest()}"
+
+
+def validate_management_digests(registry: Registry, rep: Report) -> None:
+    vectors = load_json(MANAGEMENT_DIGEST_VECTORS)["vectors"]
+    rep.check(bool(vectors), "management digest vector set is empty")
+    schema = "management-models-v5.schema.json#/$defs/DecisionContract"
+    for vector in vectors:
+        context = f"management digest:{vector['name']}"
+        contracts = vector["contracts"]
+        rep.check(bool(contracts), f"{context}: missing definitions")
+        for index, contract in enumerate(contracts):
+            label = f"{context}[{index}]"
+            validate_body(contract, schema, registry, rep, label)
+            actual = contract_digest(contract)
+            rep.check(
+                actual == vector["contractDigest"],
+                f"{label}: expected {vector['contractDigest']}, got {actual}",
+            )
 
 
 def validate_issue_paths(fixture: dict, rep: Report, context: str) -> None:
@@ -1740,7 +1762,7 @@ def main() -> int:
         + list(OTEL_DIR.glob("*.json"))
         + list(OTEL_DIR.glob("*.yaml"))
         + list(FIXTURES_DIR.rglob("*.json"))
-        + [MANIFEST, CANONICALIZATION_VECTORS, STRICT_JSON_VECTORS]
+        + [MANIFEST, CANONICALIZATION_VECTORS, STRICT_JSON_VECTORS, MANAGEMENT_DIGEST_VECTORS]
     )
     for path in document_paths:
         try:
@@ -1753,6 +1775,7 @@ def main() -> int:
     capability_paths = validate_evidence_corpora(registry, rep)
     validate_telemetry_schema(rep)
     validate_canonicalization_vectors(rep)
+    validate_management_digests(registry, rep)
     validate_strict_json_vectors(rep)
 
     for name in OPENAPI_FILES:

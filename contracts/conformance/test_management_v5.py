@@ -14,6 +14,29 @@ def executable_digest(digest, rules):
 
 
 class ManagementV5Tests(unittest.TestCase):
+    def test_required_uses_utf16_order_only_in_schemas(self):
+        contract = fixture("deploy-r1")["request"]["body"]
+        names = ["\ue000", "\U00010000"]
+        contract["result"] = {
+            "schema": {
+                "type": "object",
+                "properties": {
+                    **{name: {"type": "integer"} for name in names},
+                    "required": {"type": "array", "items": {"type": "string"}},
+                },
+                "additionalProperties": False,
+                "required": names.copy(),
+            },
+            "default": {names[0]: 1, names[1]: 2, "required": names.copy()},
+        }
+        normalized = validate.normalize_contract(contract)["result"]
+        self.assertEqual(names[::-1], normalized["schema"]["required"])
+        self.assertEqual(names, normalized["default"]["required"])
+        self.assertEqual(names, contract["result"]["schema"]["required"])
+        original = validate.contract_digest(contract)
+        contract["result"]["default"]["required"].reverse()
+        self.assertNotEqual(original, validate.contract_digest(contract))
+
     def test_exchanges_use_the_schemas_selected_by_openapi(self):
         api = validate.load_json(validate.OPENAPI_DIR / "flaggo-management-v5.yaml")
         operations = validate.load_openapi_operations()

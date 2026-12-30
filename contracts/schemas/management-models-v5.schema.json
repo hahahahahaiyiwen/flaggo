@@ -464,7 +464,7 @@
       }
     },
     "DecisionContract": {
-      "description": "Immutable scoped definition. Sort attributes by name, omit schema and authored rule descriptions, retain rule order, then SHA-256 hash the RFC 8785 canonical JSON. Application intent, scheduling and telemetry are not part of the definition.",
+      "description": "Immutable scoped definition. Sort attributes by name. Recursively visit attribute and result schemas through properties and items, removing descriptions and sorting each present required array by ascending UTF-16 code units. Omit authored rule descriptions and use canonical flaggo.cel/v1 text for when.expression and return.expression. Preserve rule order and literal arrays, including defaults. SHA-256 hash the RFC 8785 canonical JSON. Application intent, scheduling and telemetry are not part of the definition.",
       "type": "object",
       "additionalProperties": false,
       "required": [
