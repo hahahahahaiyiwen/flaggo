@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flaggo.dev/contracts/schemas/telemetry-events-v2.schema.json",
+  "title": "Flaggo SDK decision receipt v2",
+  "description": "Logical attributes of an @flaggo/sdk LogRecord, not a replacement for OTLP. One receipt per successful logical call, never an assertion of use or outcome.",
+  "$ref": "#/$defs/DecisionReceivedEvent",
+  "$defs": {
+    "DecisionInputs": {
+      "type": "object",
+      "maxProperties": 128,
+      "propertyNames": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z][A-Za-z0-9_]*(?![\\s\\S])" },
+      "additionalProperties": { "$ref": "runtime-models-v4.schema.json#/$defs/JsonValue" },
+      "description": "All application attributes from the serialized runtime request. No SDK _random or exposure metadata. An empty input map is {}."
+    },
+    "Digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])" },
+    "Name": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z][A-Za-z0-9._-]*(?![\\s\\S])" },
+    "DecisionReceivedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventName", "attributes"],
+      "properties": {
+        "eventName": { "const": "flaggo.decision.received" },
+        "timeUnixNano": {
+          "type": "string",
+          "pattern": "^[0-9]{1,20}(?![\\s\\S])",
+          "description": "Original OTLP uint64 event time. Missing or zero cannot establish activity."
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "flaggo.signal", "flaggo.decision.id", "flaggo.contract.name", "flaggo.contract.digest",
+            "flaggo.executable.digest", "flaggo.input.attributes.json", "flaggo.result.json",
+            "flaggo.result.hash", "flaggo.evaluation.source"
+          ],
+          "properties": {
+            "flaggo.signal": { "const": "decision.received" },
+            "flaggo.decision.id": {
+              "type": "string", "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "flaggo.contract.name": { "$ref": "#/$defs/Name" },
+            "flaggo.contract.digest": { "$ref": "#/$defs/Digest" },
+            "flaggo.executable.digest": { "$ref": "#/$defs/Digest" },
+            "flaggo.input.attributes.json": {
+              "type": "string", "minLength": 2, "contentMediaType": "application/json",
+              "contentSchema": { "$ref": "#/$defs/DecisionInputs" },
+              "description": "Strict JSON object, captured once before transport. Preserve nested values, array order, explicit null and omissions. Never reconstruct it from the caller after a retry."
+            },
+            "flaggo.result.json": { "type": "string", "minLength": 1, "contentMediaType": "application/json" },
+            "flaggo.result.hash": { "$ref": "#/$defs/Digest", "description": "SHA-256 over the UTF-8 bytes of flaggo.result.json." },
+            "flaggo.evaluation.source": { "enum": ["default", "rule"] },
+            "flaggo.evaluation.rule": { "$ref": "#/$defs/Name" },
+            "flaggo.request.correlation_id": { "type": "string", "minLength": 1, "pattern": "^[^\\r\\n]+(?![\\s\\S])" }
+          },
+          "if": { "properties": { "flaggo.evaluation.source": { "const": "rule" } } },
+          "then": { "required": ["flaggo.evaluation.rule"] },
+          "else": { "not": { "required": ["flaggo.evaluation.rule"] } }
+        }
+      }
+    }
+  }
+}

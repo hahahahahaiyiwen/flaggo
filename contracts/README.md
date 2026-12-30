@@ -178,13 +178,20 @@ definition-bundle contract and its consumers have been removed.
 
 ## Telemetry contracts
 
+**Staged (#112):** the [application telemetry mapping](otel/README.md#staged-application-telemetry)
+uses the same OTLP endpoints. [Receipt v2](schemas/telemetry-events-v2.schema.json)
+captures the application input snapshot. [Worker capabilities](../modules/evidence-store/src/telemetry.rs)
+and [saved results](schemas/telemetry-query-result-v1.schema.json) make the exact
+target optional for application discovery. These artifacts do not switch the
+SDK, materializer, SQLite adapter or coordinator to the new interfaces.
+
+**Shipped:**
 [`telemetry-events-v1.schema.json`](schemas/telemetry-events-v1.schema.json)
 defines the strict logical projection of Flaggo-owned OpenTelemetry log events.
 It currently covers the built-in `flaggo.decision.received` observation. The
 schema validates its event name, attributes, evaluation provenance, identities,
 and result representation without duplicating the surrounding OTLP envelope.
-Application evidence remains normal OpenTelemetry telemetry selected by each
-DecisionContract's required singular evidence source.
+The current materializer selects ordinary telemetry through the contract catalog.
 
 The source for the immutable OpenTelemetry Schema File is
 [`flaggo-telemetry-schema-1.0.0.yaml`](otel/flaggo-telemetry-schema-1.0.0.yaml).

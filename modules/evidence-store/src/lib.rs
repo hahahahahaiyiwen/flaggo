@@ -11,6 +11,7 @@ mod policy;
 mod sqlite;
 #[cfg(feature = "sqlite")]
 mod sqlite_analysis;
+pub mod telemetry;
 mod value;
 
 pub use analysis::{

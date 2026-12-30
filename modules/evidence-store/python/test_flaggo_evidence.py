@@ -9,6 +9,10 @@ from flaggo_evidence import RESULT_FORMAT, VALUE_FORMAT, decode_cell, load_rows
 
 
 class EvidenceDecoderTests(unittest.TestCase):
+    def test_application_result_preserves_unknown_release(self):
+        fixture = Path(__file__).resolve().parents[3] / "contracts/fixtures/telemetry-v2/saved-result.json"
+        self.assertEqual(load_rows(fixture), [{"signal_name": "request.completed", "release": None}])
+
     def test_reads_historical_and_exact_scope_results(self):
         fixtures = Path(__file__).resolve().parents[3] / "contracts/fixtures"
         for version in (1, 2):
