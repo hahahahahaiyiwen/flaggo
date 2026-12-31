@@ -21,6 +21,7 @@ import {
   inputError,
   record,
 } from "../internal/guards.js";
+import { maximumDocumentBytes } from "../internal/serialization.js";
 import { createTransport } from "../internal/transport.js";
 import { managementScopePath, sameAuthority } from "../internal/resource.js";
 import {
@@ -211,6 +212,7 @@ export function createContractClient(
         method: "PUT",
         path: `${scopePath}/objective`,
         body: objective,
+        stringByteLimit: maximumDocumentBytes,
         // Read back an uncertain write before replacing a later owner's declaration.
         options: { ...options, retry: { maxAttempts: 1 } },
         successStatuses: [200],

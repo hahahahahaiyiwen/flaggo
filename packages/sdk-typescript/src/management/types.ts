@@ -18,6 +18,7 @@ import type {
   ValueSchema as GeneratedValueSchema,
 } from "../generated/management-models.generated.js";
 import { validateDecisionContractDefinition } from "../generated/management-validators.generated.mjs";
+import { serializeJson } from "../internal/serialization.js";
 import { assertInputSchema } from "../internal/validators.js";
 import type { AuthorityScope } from "../configuration/types.js";
 import type {
@@ -178,8 +179,10 @@ export function bindDecisionContract<TResult extends JsonValue>(
   contract: DecisionContractDefinition<TResult>,
   authority: AuthorityScope,
 ): DecisionContract<TResult> {
-  return {
+  const bound = {
     ...defineDecisionContract(contract),
     authority: { ...authority },
   };
+  serializeJson(bound);
+  return bound;
 }

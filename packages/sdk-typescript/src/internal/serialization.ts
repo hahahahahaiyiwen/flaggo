@@ -26,6 +26,7 @@ function cloneJson(
   value: unknown,
   path: string,
   depth: number,
+  stringByteLimit: number,
 ): JsonValue {
   if (depth > maximumJsonDepth) {
     return inputError(
@@ -41,10 +42,10 @@ function cloneJson(
     return value;
   }
   if (typeof value === "string") {
-    if (utf8Length(value) > maximumStringBytes) {
+    if (utf8Length(value) > stringByteLimit) {
       return inputError(
         path,
-        `Strings may contain at most ${maximumStringBytes} UTF-8 bytes.`,
+        `Strings may contain at most ${stringByteLimit} UTF-8 bytes.`,
       );
     }
     return value;
@@ -76,7 +77,7 @@ function cloneJson(
       if (descriptor === undefined || !("value" in descriptor) || !descriptor.enumerable) {
         return inputError(`${path}/${index}`, "Array items must be enumerable data values.");
       }
-      clone.push(cloneJson(descriptor.value, `${path}/${index}`, depth + 1));
+      clone.push(cloneJson(descriptor.value, `${path}/${index}`, depth + 1, stringByteLimit));
     }
     return clone;
   }
@@ -118,20 +119,17 @@ function cloneJson(
       descriptor.value,
       propertyPath(path, key),
       depth + 1,
+      stringByteLimit,
     );
   }
   return clone;
 }
 
-export function cloneJsonValue(value: unknown, path = ""): JsonValue {
-  return cloneJson(value, path, 0);
-}
-
-export function serializeJson(value: unknown): {
+export function serializeJson(value: unknown, stringByteLimit = maximumStringBytes): {
   readonly body: string;
   readonly value: JsonValue;
 } {
-  const clone = cloneJsonValue(value);
+  const clone = cloneJson(value, "", 0, stringByteLimit);
   const body = JSON.stringify(clone);
   if (utf8Length(body) > maximumDocumentBytes) {
     return inputError(

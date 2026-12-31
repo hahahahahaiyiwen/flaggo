@@ -226,12 +226,16 @@ await contracts.putObjective({ declaration: null }); // Explicitly clear owner i
 
 The catalog includes older accepted versions and each version's active
 executable digest. It does not describe live releases. An absent declaration
-allows Analysis to infer a goal. A failed read is not absence. Writes do not
-automatically retry: after an uncertain response, read before replacing intent.
+allows Analysis to infer a goal. A failed read is not absence. The serialized
+objective must fit within 256 KiB, without a separate 16 KiB declaration limit.
+Writes do not automatically retry: after an uncertain response, read before
+replacing intent.
 
 `bindDecisionContract` represents the deployment boundary: deployment tooling
-uses the manifest authority to produce the complete scoped contract before
-validation or deployment. `deploy` performs local wire-shape validation before
+binds every definition to the manifest authority and checks the serialized
+size and JSON limits before the first PUT. This preflight does not roll back
+earlier deployments if a later request fails on the server.
+`deploy` performs local wire-shape validation before
 sending the authoritative `PUT`. Use `validate` separately when an authoring or
 CI workflow needs server-side semantic diagnostics without mutation; it is not
 a prerequisite for deployment.

@@ -178,13 +178,19 @@ test("invalid definitions anywhere in a release fail before its first PUT", asyn
   const second = "second.decision-contract.json";
   manifest.contracts.push(second);
   await writeFile(files.manifestPath, JSON.stringify(manifest));
-  for (const extra of [{ authority }, { learning: {} }, { objective: "Reduce latency" }]) {
+  const oversized = {
+    ...contract.result,
+    schema: { ...contract.result.schema, description: "x".repeat(16_385) },
+  };
+  const fetch = t.mock.fn();
+  for (const extra of [{ authority }, { learning: {} }, { objective: "Reduce latency" }, { result: oversized }]) {
     await writeFile(join(files.directory, second), JSON.stringify({ ...contract, name: "second", ...extra }));
     await assert.rejects(deployContracts({
       manifestPath: files.manifestPath,
       services,
-      fetch: async () => assert.fail("Unexpected deployment"),
+      fetch,
     }), InvalidContractInputError);
+    assert.equal(fetch.mock.callCount(), 0);
   }
 });
 

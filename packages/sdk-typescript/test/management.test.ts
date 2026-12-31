@@ -84,6 +84,21 @@ describe("v5 scoped Contract Service client", () => {
     ]);
   });
 
+  it("round-trips long owner intent verbatim while bounding the serialized document", async () => {
+    const owner = { declaration: "x".repeat(17_000) };
+    const fetch = vi.fn<FetchLike>(async () => response(200, owner));
+    const client = createContractClient({
+      baseUrl: "https://contracts.test", authority: contract.authority, fetch,
+    });
+    const read = await client.getObjective();
+    expect((await client.putObjective(read.value)).value).toEqual(owner);
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe(JSON.stringify(owner));
+
+    await expect(client.putObjective({ declaration: "x" + "\n".repeat(131_072) }))
+      .rejects.toBeInstanceOf(InvalidFlaggoInputError);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects malformed intent, conflicting acknowledgments and blind write retries", async () => {
     const fetch = vi.fn<FetchLike>()
       .mockResolvedValueOnce(response(200, {}))
