@@ -1,5 +1,7 @@
 # Phase 5 exit: reviewed analysis on Rust services
 
+> Historical acceptance record. For current instructions see the [playground guide](../../../examples/tetris-playground/README.md).
+
 Issue [#74](https://github.com/hahahahahaiyiwen/flaggo/issues/74) integrates
 the delivered SQL/Python, proposer/reviewer, action observability, BYOK and
 Rust-server work. This is an executable acceptance map, not a stronger
@@ -60,7 +62,7 @@ a stronger per-decision logging requirement merely to satisfy the old test.
 CI runs the workspace Rust checks and required deterministic terminal/browser
 gates without provider credentials. The browser gate needs Docker Compose and
 Chromium. Install JavaScript dependencies with `npm ci`; prepare the checkout's
-Python environment using the [Async Analysis setup](../../apps/async-analysis/README.md#run-locally).
+Python environment using the [Async Analysis setup](../../../apps/async-analysis/README.md#run-locally).
 Install the browser with `npx playwright install chromium` (CI also installs
 system dependencies).
 

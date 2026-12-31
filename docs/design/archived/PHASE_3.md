@@ -1,5 +1,7 @@
 # Phase 3 implementation scope
 
+> Historical v3 milestone. For current behavior see the [architecture overview](../architecture/OVERVIEW.md).
+
 ## Purpose
 
 Phase 3 establishes the executable v3 baseline delivered by #49. It separates

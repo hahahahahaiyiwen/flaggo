@@ -1,5 +1,8 @@
 # Shared contracts design
 
+> Archived v3 design. See the [current contracts](../../../../contracts/README.md)
+> for supported interfaces.
+
 ## Purpose and ownership
 
 `contracts/` owns language-neutral schemas, OpenAPI, fixtures and semantic
@@ -10,9 +13,9 @@ Current libraries implement these logical boundaries; they are not additional
 server components.
 
 - Manifest v2 (removed)
-- [Runtime models](../../../../contracts/schemas/runtime-models-v3.schema.json)
-- [Management models](../../../../contracts/schemas/management-models-v3.schema.json)
-- [Problem Details](../../../../contracts/schemas/problem-details-v3.schema.json)
+- [Runtime models](https://github.com/hahahahahaiyiwen/flaggo/blob/c397329f608c04631d309f2cfff966a58d80fe2c/contracts/schemas/runtime-models-v3.schema.json)
+- [Management models](https://github.com/hahahahahaiyiwen/flaggo/blob/c397329f608c04631d309f2cfff966a58d80fe2c/contracts/schemas/management-models-v3.schema.json)
+- [Problem Details](https://github.com/hahahahahaiyiwen/flaggo/blob/c397329f608c04631d309f2cfff966a58d80fe2c/contracts/schemas/problem-details-v3.schema.json)
 
 Executable shapes are authoritative. #49 migrates Policy/Audit-named fields
 and libraries to definition constraints and Evidence Store records, without

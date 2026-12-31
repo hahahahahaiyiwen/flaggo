@@ -4,9 +4,12 @@
 for owners and exchanges and the [current workflow](ASYNC_ANALYSIS.md) for
 the implementation this replaces.
 
-The application is the unit of learning. An exact contract version is the
-unit of control. A release describes which code used which decisions; it is
-neither a workspace key nor an activation slot.
+The application is the unit of learning. An exact decision version is the
+unit of control. Analysis can consider several decisions together, but each
+candidate policy targets one version. A release describes which code used
+which decisions; it is neither a workspace key nor an activation slot.
+See the [product vocabulary](../../VOCABULARY.md) for the corresponding
+contract and executable identities.
 
 For example, more retries may save requests but increase latency and load.
 An analyst needs to consider timeouts and concurrency alongside retries,

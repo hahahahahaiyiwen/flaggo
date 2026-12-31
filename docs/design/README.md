@@ -1,41 +1,32 @@
 # Flaggo design index
 
-The current target model is:
+The [manifesto](../MANIFESTO.md) explains why Flaggo exists. Use the
+[product vocabulary](../VOCABULARY.md) when describing a design to users.
 
-```text
-DecisionContract
-  -> Contract Acceptance
-  -> Executable Generation
-  -> Activation
-  -> ActiveExecutable
+## Design principles
 
-ActiveExecutable + complete RuntimeInput
-  -> stateless deterministic RuntimeDecision
-
-RuntimeDecision receipt + application telemetry
-  -> OTLP ingestion
-  -> forward-only evidence materialization
-  -> asynchronous bounded evidence analysis
-  -> immutable candidate proposal
-  -> Contract Service validation and activation
-```
-
-The application and SDK own complete input construction and the transition
-from a returned decision to application behavior. The current SDK reports
-decision receipt, while ordinary application telemetry supplies surrounding
-activity. Evidence flows through OpenTelemetry into asynchronous processing; it
-is not a runtime operand.
-
-## Implementation phase
-
-[Phase 3 implementation scope](PHASE_3.md) records the earlier management and
-runtime milestone. The current stack also implements direct OTLP ingestion, a
-bounded Raw OTLP Inbox, forward-only Evidence Materialization, and durable
-Evidence Store observations, Async Analysis, Candidate admission, and
-auto-activation. Application-owned exposure/outcome correlation is interpreted
-by analysis, not guaranteed by ingestion. The
-[Tetris playground](../../examples/tetris-playground/README.md) verifies the
-local loop. The GitHub Project and native issue graph are the roadmap authority.
+1. **Separate the decision from the policy.** Developers define what the
+   application can ask and which values are valid. A policy selects a value
+   within those bounds. A policy change cannot silently add required inputs.
+2. **Keep evaluation deterministic.** Given one immutable policy and the
+   complete runtime input, return the same value. Do not wait for analysis,
+   query telemetry or call a model to evaluate a decision.
+3. **Keep the application in control.** Returning a value does not execute
+   an action. The application owns its safety checks, applies or rejects the
+   value and reports outcomes.
+4. **Learn across decisions; activate one exact target.** In the
+   [application-level design](architecture/APPLICATION_ANALYSIS.md), consider
+   interactions such as retries and timeouts together. Bind each proposal
+   and retry to one scoped decision version. A new release does not redirect
+   an older proposal or retire an older version.
+5. **Separate learning from permission.** Keep the owner's words distinct
+   from the analyst's interpretation. Neither telemetry nor a working
+   objective grants write access. Validate and accept a candidate before
+   activation; check activation authority separately, even under automation.
+6. **Make improvement testable.** Record the expected effect, guardrails
+   and uncertainty. Distinguish evaluation, application and outcome. If
+   observations cannot distinguish a policy effect from a change in demand,
+   keep the current policy or seek better evidence.
 
 ## Architecture
 
@@ -78,8 +69,9 @@ provides public summaries, owners and links to the separately tracked policies.
 | Complete SDK input, exact-version resolution, evaluation, retries, and failures | [Runtime evaluation model](contracts/RUNTIME_EVALUATION.md) |
 | Executable API, JSON Schema, fixtures, and conformance | [`contracts/`](../../contracts/README.md) |
 
-The v3 OpenAPI and JSON Schemas are authoritative for wire behavior. Design
-documents explain the target ownership and invariants behind those contracts.
+Use the [interface map](../../contracts/COMPONENTS.md) to distinguish shipped
+interfaces from staged changes. The corresponding OpenAPI documents and JSON
+Schemas define wire behavior.
 
 ## Implemented app boundaries
 
@@ -98,7 +90,6 @@ or writing runtime authority directly.
 
 ## Archived designs
 
-The documents under [`archived/`](archived/) describe the earlier
-definition-bundle, target/State Store, durable-decision, explicit-confirmation,
-and synchronous evidence-input architecture. They are retained for historical
-implementation context and are not normative for the v3 target model.
+The [archive](archived/README.md) contains superseded designs and historical
+milestone reports. For the current local loop see the
+[playground guide](../../examples/tetris-playground/README.md).

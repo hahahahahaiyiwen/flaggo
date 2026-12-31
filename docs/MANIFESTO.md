@@ -2,113 +2,123 @@
 
 ## AI and software
 
-At development time, **AI writes code**. It helps developers turn an idea
-into an implementation faster. But AI-generated code is still subject to the
-software development and deployment cycle.
+**AI writes code.** A developer asks a model to implement a queue worker.
 
-At runtime, **AI calls code**. An agent can choose a tool, call it to
-perform a task, and use the result to decide what to do next.
+**AI calls code.** An agent calls a tool to submit a job to the queue.
 
-And increasingly, **code calls AI**. An application can ask a model to
-classify a support ticket or predict which orders need review.
+**Code calls AI.** The worker asks a model to classify each incoming job.
 
-Smaller, faster models make it practical to call AI more often at runtime.
-Specialized models like [Jev](https://docs.typesafe.ai/concepts/system-one)
-also give applications a more predictable response format: typed answers
-and probabilities instead of free-form text.
+The worker also needs to decide how many jobs to run at once. Could it
+learn from past runs without asking a model every time it needs a limit?
 
-Consider a worker that processes jobs from a queue. To decide how many
-jobs to run at once, it could ask a model at runtime:
+That's where Flaggo fits: **AI improves the policies that code evaluates.**
 
-```typescript
-const concurrency = await model.predict(context);
-```
+## From configuration to closed-loop learning
 
-Here, every read becomes a model inference. Specialized models may be a
-good fit for some use cases, but not all.
-
-**So, what are the alternatives?**
-
-## From code to configuration
-
-Start with a limit written directly into the application:
+Start with a fixed limit. The examples below are TypeScript pseudocode.
 
 ```typescript
 const concurrency = 16;
 ```
 
-To change the limit, a developer edits the code and redeploys the worker.
-
-Move the value into local configuration:
-
-```typescript
-const concurrency = config.get("concurrency");
-```
-
-Now the same code can run with different limits. If the worker reads its
-configuration only at startup, changing the value still requires a restart.
-
-Move it into remote configuration that the worker refreshes while it runs:
+When the queue starts growing, the team wants to try 32. With the limit
+in code, that takes a new deployment. **Remote configuration** lets the
+team change the value while the worker runs.
 
 ```typescript
 const concurrency = remoteConfig.get("concurrency");
 ```
 
-The team can now change the limit independently of the worker's release
-cycle. No code change, restart, or application deployment is required.
+But 32 might help one worker drain its queue and cause another to overwhelm
+a struggling downstream service. With **feature management**, the team can
+write targeting rules that select different values for different conditions.
 
-That separation is the starting point for Flaggo. Once a team can change
-the value at any time, **how does it know when to change it, and what to
-change it to?**
-
-## How configuration decisions are made today
-
-Configuration decisions often follow a **data-driven feedback loop**.
-Teams use telemetry to decide what to change, then measure the outcome
-to guide their next decision.
-
-For example, when the queue grows, the team might raise the concurrency
-limit, then check whether more jobs finish successfully without an
-increase in downstream errors.
-
-## Closing the loop
-
-With Flaggo, developers define the goal and the limits. For the worker,
-the goal is to finish more jobs per minute without exceeding the downstream
-error budget.
-
-AI analyzes past decisions and their outcomes in the background. Instead
-of suggesting a new fixed limit, it might propose a rule: raise the limit
-from 16 to 32 only when the queue is growing and the downstream service
-has capacity.
-
-```yaml
-rules:
-  - name: increase-concurrency
-    when:
-      expression: attributes.queue_growing && attributes.downstream_has_capacity
-    return:
-      value: 32
+```typescript
+const concurrency = flags.getNumberValue("concurrency", 16, context);
 ```
 
-Once the rule is validated and activated, the worker can use it without
-a redeploy. In TypeScript pseudocode:
+The team can run an experiment comparing 16 and 32, then analyze the
+results offline. Under similar loads, which limit helped more jobs finish
+on time without increasing downstream errors?
+
+That's already a feedback loop. Engineers and data scientists use the
+results to refine targeting rules and decide what to test next. Some
+feature management platforms automate parts of this work.
+
+**What if software could propose a better rule from those results?**
+
+There are two ways AI could help. The worker could ask a **runtime model**
+to choose a limit each time it needs one.
+
+```typescript
+const concurrency = await model.predict(context);
+```
+
+With **Flaggo**, AI analyzes outcomes in the background and proposes rules
+for future decisions. The worker gets its answer from the active policy.
 
 ```typescript
 const concurrency = await flaggo.decide("concurrency", context);
 ```
 
-Flaggo evaluates the rule without calling a model. The same rule and
-inputs always yield the same limit. The worker decides whether to apply
-it and reports the outcome, giving AI new evidence for the next proposal.
+From the worker's perspective, this looks much like evaluating a feature
+flag. The difference is how the policy evolves.
+
+## Closing the feedback loop
+
+The developer defines the **decision**: how many jobs may run at once?
+The allowed range is 1 to 32, with a default of 16. The worker supplies
+two facts as **evaluation context**: whether the queue is growing and
+whether the downstream service has spare capacity.
+
+The initial **policy** always returns 16. The team's **objective** is to
+finish more jobs on time without increasing downstream errors.
+
+Looking at the team's experiment, Flaggo might find that 32 helped
+only when the downstream service had room for more requests. It can
+propose a more selective policy:
+
+> Run up to 32 jobs when the queue is growing and the downstream service
+> has spare capacity. Otherwise, run up to 16.
+
+Flaggo validates the proposal. Accepting it does not change what workers
+receive. Only authorized activation puts the policy into use. The worker
+enforces its own safety limits and reports what it did and how the jobs
+turned out. Those observations inform the next proposal.
+
+## What counts as learning?
+
+A record that Flaggo returned 32 does not tell us whether the worker
+started 32 jobs. A drop in queue depth might mean fewer jobs arrived.
+Learning means checking what the application did, comparing outcomes,
+and recording what remains uncertain. Sometimes the right recommendation
+is to keep 16.
+
+## Why not call a model at runtime?
+
+Classifying a job might require interpreting a description nobody has seen
+before. A model can be valuable right there, while the worker is waiting
+for an answer. Choosing a concurrency limit from two known conditions is
+different. Once we have a good rule, we can evaluate it directly.
+
+| | Runtime model | Flaggo |
+| --- | --- | --- |
+| What does AI produce? | A value for this request | A proposed policy for future requests |
+| When does inference happen? | During evaluation | In the background, between evaluations |
+| What determines the answer? | The model's prediction | The active policy and complete inputs |
+
+With Flaggo, the same policy and complete inputs always produce the same
+value. The worker never waits for AI to investigate yesterday's results.
 
 ## Why Flaggo
 
 **Software should be able to learn from experience without sacrificing
 the predictability of code.**
 
-We want developers to spend less time tuning individual values and more
-time defining what success looks like and which limits must hold.
+**Developers define decisions. Policies select values. Flaggo learns from
+outcomes to propose better policies.**
 
-With Flaggo, AI helps improve the rules between decisions. Code evaluates
-them at runtime.
+See the [product vocabulary](VOCABULARY.md) for the terms behind this
+example and the [design principles](design/README.md#design-principles)
+for how they guide the system. The [application-level learning design](design/architecture/APPLICATION_ANALYSIS.md)
+distinguishes this direction from the current implementation.

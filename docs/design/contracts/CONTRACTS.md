@@ -2,16 +2,14 @@
 
 ## Status
 
-This document defines the two core primitives in the target Flaggo model:
-`DecisionContract` and `DecisionExecutable`.
+This document describes the decision definition (`DecisionContract`) and
+policy (`DecisionExecutable`) in the v4 model. Management identifies a decision
+by scoped name and an immutable accepted version by `contractDigest`.
+Runtime evaluation uses the active policy for that exact version.
 
-The Management API v3 schema projects the decision name as a versioned
-`DecisionContract` resource and each `contractDigest` as one immutable accepted
-version. It exposes dry-run validation, create-or-update by name, current
-version lookup, and paginated version history. Runtime APIs that still use
-definition IDs, server revisions, state generations, or other identities
-describe current wire behavior until their issue-scoped migrations replace
-them.
+For the separation of application objectives from decision definitions,
+see the [application-level design](../architecture/APPLICATION_ANALYSIS.md)
+and [interface map](../../../contracts/COMPONENTS.md).
 
 Lifecycle behavior belongs in [Decision contract lifecycle](LIFECYCLE.md).
 
@@ -559,7 +557,7 @@ position is the single source of precedence.
 
 Expression canonicalization must use the accepted CEL profile and canonical
 expression text rather than raw author formatting. Its checked protobuf is
-validated derived storage data, not an additional identity input. The v3
+validated derived storage data, not an additional identity input. The
 digest profile fixes the internal attribute semantics, including `_random`;
 changing those semantics requires a versioned identity profile.
 

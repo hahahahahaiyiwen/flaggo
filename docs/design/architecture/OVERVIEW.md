@@ -19,7 +19,13 @@ shipped APIs or worker behavior.
 
 ## Architectural foundations
 
-The architecture starts from these product requirements:
+The [design principles](../README.md#design-principles) use the
+[product vocabulary](../../VOCABULARY.md). In the v4 model below, a
+`DecisionContract` describes a decision and a `DecisionExecutable` represents
+a policy. Their identities answer different questions: which definition did
+the caller request, and which policy produced the value?
+
+The architecture enforces these requirements:
 
 1. Application code requests one exact immutable version of a named decision.
 2. A runtime result is determined only by one immutable active executable and

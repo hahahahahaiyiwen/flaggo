@@ -1,46 +1,34 @@
 # Flaggo
 
-**An evidence-driven control plane for runtime decisions, with asynchronous AI
-learning and deterministic online evaluation.**
+**Flaggo helps applications improve runtime decisions by learning from
+outcomes. No model call is needed to evaluate a decision.**
 
-Making a configuration configurable is only the first step. Improving it
-usually requires a separate loop: collect telemetry, analyze outcomes, choose
-a change, and roll it out. Those steps often span tools and teams, leaving
-runtime behavior configurable but manually optimized.
+Should a worker run 16 jobs at once or 32? A growing queue might call for
+more workers, or it might mean a downstream service is already overloaded.
 
-Flaggo explores closing that loop for selected runtime decisions. Teams define
-a versioned decision contract: its inputs, valid outputs, objectives, and
-guardrails. Applications request decisions and retain ownership of applying
-them. Asynchronous analysis uses decision receipts and application telemetry
-to propose new executables, which must pass validation and activation before
-influencing runtime behavior.
-
-**AI proposes the behavior; deterministic executables serve runtime requests.**
-The online path does not invoke an LLM or wait for analysis. It evaluates the
-immutable executable active for the requested contract version.
+Developers define the **decision**: what inputs are available, which values
+are allowed and what to return by default. A **policy** selects a value
+for the current conditions. Flaggo analyzes application telemetry in the
+background and can propose a better policy.
 
 ## How the loop works
 
 ```text
-Define a decision contract
-          |
-          v
-Evaluate the active executable --> Application applies the result
-          ^                                  |
-          |                                  v
-Validate and activate <-- Agent proposes <-- Analyze observed outcomes
+Evaluation context + active policy -> value -> application chooses what to do
+                                                            |
+                                                            v
+Activate an accepted policy <- validate a proposal <- analyze outcomes
 ```
 
-Decision contracts make the delegated interface and intent explicit.
-Immutable executable identities make behavior traceable. Activation is the
-only transition that grants runtime authority: generating a Candidate does
-not make it active, and analysis cannot write runtime authority directly.
+The application requests an exact decision version. The same active policy
+and complete inputs produce the same value. Only authorized activation can
+change the active policy. A proposal is not a rollout, and a returned
+value is not proof that the application used it.
 
-The current stack supports contract deployment, authored executables,
-deterministic evaluation, telemetry ingestion, evidence materialization,
-asynchronous Copilot analysis, Candidate admission, and auto-activation.
-The live learning loop proposes testable changes; it does not guarantee
-improvement or prove that observed outcomes transfer to every future context.
+The current local stack supports authored policies, deterministic evaluation,
+telemetry collection, asynchronous analysis and automated activation.
+The [application-level redesign](docs/design/architecture/APPLICATION_ANALYSIS.md)
+extends learning across related decisions and concurrent releases.
 
 ## Where Flaggo fits
 
@@ -56,11 +44,11 @@ what happens after receiving a result.
 
 ## Try the playground
 
-![Flaggo Tetris playground showing gameplay, executable authority, and asynchronous analysis](image.png)
+![Flaggo Tetris playground showing gameplay, active policies, and asynchronous analysis](image.png)
 
 *Flaggo in action: human and autonomous gameplay produce evidence;
-asynchronous analysis proposes decision executables, which gain runtime
-authority after validation and activation. Tetris demonstrates the control
+asynchronous analysis proposes candidate policies. Only activated policies
+affect subsequent evaluations. Tetris demonstrates the control
 loop, not a proven optimal policy.*
 
 Run the browser playground to play Tetris and observe a complete local
@@ -107,7 +95,8 @@ For a terminal integration, see the
 
 ## Learn more
 
-- [Manifesto](docs/MANIFESTO.md): why Flaggo connects remote configuration, telemetry, and AI
+- [Manifesto](docs/MANIFESTO.md): why learn between decisions
+- [Product vocabulary](docs/VOCABULARY.md): decisions, policies and outcomes
 - [Documentation home](docs/README.md): product and technical guides
 - [Architecture overview](docs/design/architecture/OVERVIEW.md)
 - [Application boundaries and lifecycle](docs/design/architecture/APP_BOUNDARIES.md)
