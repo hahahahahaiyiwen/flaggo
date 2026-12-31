@@ -550,6 +550,83 @@ async fn application_intent_is_independent_of_version_discovery_and_serving() {
 }
 
 #[tokio::test]
+async fn invalid_route_identifiers_never_publish_a_version_or_activation() {
+    let fixture = Fixture::new().await;
+    for (field, value) in [
+        ("tenant", "local"),
+        ("application", "tetris"),
+        ("environment", "integration"),
+        ("name", NAME),
+    ] {
+        let mut body = contract();
+        let path = BASE.replacen(&format!("/{value}"), &format!("/{value}%0A"), 1);
+        if field == "name" {
+            body[field] = format!("{value}\n").into();
+        } else {
+            body["authority"][field] = format!("{value}\n").into();
+        }
+        assert_eq!(
+            request(&fixture, "PUT", &path, Some(body)).await.0,
+            StatusCode::BAD_REQUEST,
+            "{field}"
+        );
+    }
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM decision_contract_versions),
+                (SELECT count(*) FROM decision_contract_current),
+                (SELECT count(*) FROM decision_executables WHERE lifecycle_state = 'active')",
+    )
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0, 0));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn decision_and_present_authored_executable_require_json_objects() {
+    let fixture = Fixture::new().await;
+    let mut body = contract();
+    let authored = body
+        .as_object_mut()
+        .unwrap()
+        .remove("authoredExecutable")
+        .unwrap();
+    let positional = json!([
+        body["authority"],
+        body["name"],
+        body["expression_syntax"],
+        body["attributes"],
+        body["result"],
+        authored
+    ]);
+    let mut null = body.clone();
+    null["authoredExecutable"] = Value::Null;
+    let mut array = body.clone();
+    array["authoredExecutable"] = json!([authored["rules"]]);
+    let validate = format!("{BASE}/validate");
+    for invalid in [null, positional, array] {
+        for (method, path) in [("POST", validate.as_str()), ("PUT", BASE)] {
+            assert_eq!(
+                request(&fixture, method, path, Some(invalid.clone()))
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST,
+                "{method} {invalid}"
+            );
+        }
+    }
+    let (status, _, validation) = request(&fixture, "POST", &validate, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(validation["status"], "valid");
+    let (status, _, version) = request(&fixture, "PUT", BASE, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(version["contractDigest"], validation["contractDigest"]);
+    assert!(version["contract"].get("authoredExecutable").is_none());
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn v5_rejects_learning_and_implicit_clears_without_changing_intent() {
     let fixture = Fixture::new().await;
     let valid = management!("validate-authored");

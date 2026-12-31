@@ -24,8 +24,9 @@ versions. Repeated writes preserve the original payload and acceptance time.
 An optional expression canonicalizer verifies and persists normalized expressions.
 Like the reference low-level store, this API does not perform full admission
 validation. Current selection is transactional; selecting a nonexistent version
-leaves the current pointer unchanged. Ownership and current-selection writes
-use immediate transactions to serialize competing writers.
+leaves the current pointer unchanged. Ownership, current selection and
+objective writes use immediate transactions. Objective replacement and clear
+check cancellation after acquiring the writer lock and before committing.
 
 Reads verify stored names, authority and content digests. Integrity errors remain
 distinct from native JSON, argument, timestamp and SQLite failures. The
@@ -56,6 +57,8 @@ rejection.
 The application catalog instead traverses every accepted version in ascending
 `(name, contractDigest)` order, regardless of current selection. Its cursor
 encodes the last scoped resource key and digest and rejects another scope.
+SQLite seeks past the cursor digest within that name and merges the remaining
+rows with the range of later names under a single page limit.
 This is a live listing; restart from page one to pick up intervening changes.
 
 ```powershell

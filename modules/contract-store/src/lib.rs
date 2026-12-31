@@ -372,10 +372,12 @@ mod sqlite {
         ) -> Result<(), ContractStoreError> {
             check(&cancellation)?;
             scope.validate()?;
+            if declaration.is_some_and(|text| text.trim().is_empty()) {
+                return Err(argument("declaration", "An objective cannot be blank."));
+            }
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            check(&cancellation)?;
             if let Some(text) = declaration {
-                if text.trim().is_empty() {
-                    return Err(argument("declaration", "An objective cannot be blank."));
-                }
                 sqlx::query(
                     "INSERT INTO application_objectives(tenant, application, environment, declaration)
                      VALUES (?, ?, ?, ?) ON CONFLICT(tenant, application, environment)
@@ -385,7 +387,7 @@ mod sqlite {
                 .bind(&scope.application)
                 .bind(&scope.environment)
                 .bind(text)
-                .execute(&self.pool)
+                .execute(&mut *transaction)
                 .await?;
             } else {
                 sqlx::query(
@@ -395,9 +397,11 @@ mod sqlite {
                 .bind(&scope.tenant)
                 .bind(&scope.application)
                 .bind(&scope.environment)
-                .execute(&self.pool)
+                .execute(&mut *transaction)
                 .await?;
             }
+            check(&cancellation)?;
+            transaction.commit().await?;
             Ok(())
         }
 
@@ -418,13 +422,20 @@ mod sqlite {
                 .transpose()
                 .map_err(|_| argument("cursor", "Invalid application catalog cursor."))?
                 .unwrap_or_default();
+            // Separate ranges let SQLite seek by digest within the cursor's name.
             let rows = sqlx::query(
                 "SELECT r.contract_name, v.resource_key, v.contract_digest, v.accepted_at, v.contract_json
                  FROM decision_contract_versions AS v
                  JOIN decision_contract_resources AS r ON r.resource_key = v.resource_key
-                 WHERE r.tenant = ? AND r.application = ? AND r.environment = ?
-                   AND (r.contract_name, v.contract_digest) > (?, ?)
-                 ORDER BY r.contract_name, v.contract_digest LIMIT ?",
+                 WHERE r.tenant = ?1 AND r.application = ?2 AND r.environment = ?3
+                   AND r.contract_name = ?4 AND v.contract_digest > ?5
+                 UNION ALL
+                 SELECT r.contract_name, v.resource_key, v.contract_digest, v.accepted_at, v.contract_json
+                 FROM decision_contract_versions AS v
+                 JOIN decision_contract_resources AS r ON r.resource_key = v.resource_key
+                 WHERE r.tenant = ?1 AND r.application = ?2 AND r.environment = ?3
+                   AND r.contract_name > ?4
+                 ORDER BY contract_name, contract_digest LIMIT ?6",
             )
             .bind(&scope.tenant)
             .bind(&scope.application)

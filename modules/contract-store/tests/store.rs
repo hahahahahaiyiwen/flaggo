@@ -300,6 +300,41 @@ async fn history_cursor_matches_tied_timestamp_order_and_missing_selection_is_at
 }
 
 #[tokio::test]
+async fn catalog_continues_within_a_name_then_crosses_to_the_next_name() {
+    let (_directory, store, pool) = fixture().await;
+    store.initialize(None).await.unwrap();
+    let scope = resource().scope;
+    let mut expected = Vec::new();
+    for name in ["alpha", "beta"] {
+        let mut digests = Vec::new();
+        for default in 1..=3 {
+            let mut item = version(default);
+            item.contract.name = name.into();
+            item.contract_digest =
+                digests::contract_digest(&item.contract, Some(&ExpressionCompiler::default()))
+                    .unwrap();
+            store.put(&item, None).await.unwrap();
+            digests.push(item.contract_digest);
+        }
+        digests.sort();
+        expected.extend(digests);
+    }
+
+    let mut cursor = None;
+    for chunk in expected.chunks(2) {
+        let page = store
+            .catalog(&scope, 2, cursor.as_deref(), None)
+            .await
+            .unwrap();
+        assert!(page.versions.iter().map(|v| &v.contract_digest).eq(chunk));
+        cursor = page.next_cursor;
+    }
+    assert!(cursor.is_none());
+    store.close().await;
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn rejected_and_cancelled_writes_do_not_claim_a_name() {
     let (_directory, store, pool) = fixture().await;
     store.initialize(None).await.unwrap();
@@ -348,6 +383,40 @@ async fn concurrent_current_updates_serialize_without_snapshot_upgrade_failures(
                 second.contract_digest.as_str()
             ]
             .contains(&current.contract_digest.as_str())
+        );
+    }
+    store.close().await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn cancellation_during_writer_contention_preserves_owner_intent() {
+    let (_directory, store, pool) = fixture().await;
+    store.initialize(None).await.unwrap();
+    let scope = resource().scope;
+    store
+        .replace_objective(&scope, Some("original"), None)
+        .await
+        .unwrap();
+    for change in [Some("replacement"), None] {
+        let blocker = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let store = store.clone();
+            let scope = scope.clone();
+            let cancel = Arc::clone(&cancel);
+            tokio::spawn(async move { store.replace_objective(&scope, change, Some(cancel)).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        cancel.store(true, Ordering::Release);
+        blocker.rollback().await.unwrap();
+        assert!(matches!(
+            worker.await.unwrap(),
+            Err(ContractStoreError::Cancelled)
+        ));
+        assert_eq!(
+            store.objective(&scope, None).await.unwrap().as_deref(),
+            Some("original")
         );
     }
     store.close().await;

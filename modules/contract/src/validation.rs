@@ -37,7 +37,7 @@ pub fn is_decision_name(value: &str) -> bool {
     identifier(value, true)
 }
 
-/// Evidence bindings match the whole identifier, without the legacy final-LF exception.
+/// Management v5 and evidence bindings require a whole-string match.
 pub fn is_exact_identifier(value: &str) -> bool {
     value.len() <= 128 && !value.ends_with('\n') && is_decision_name(value)
 }
@@ -69,7 +69,7 @@ pub fn validate_contract(
         ("application", &contract.authority.application),
         ("environment", &contract.authority.environment),
     ] {
-        if !value.as_deref().is_some_and(is_decision_name) {
+        if !value.as_deref().is_some_and(is_exact_identifier) {
             error(
                 &mut issues,
                 "invalid-authority-identifier",
@@ -78,7 +78,7 @@ pub fn validate_contract(
             );
         }
     }
-    if !is_decision_name(&contract.name) {
+    if !is_exact_identifier(&contract.name) {
         error(
             &mut issues,
             "invalid-decision-name",

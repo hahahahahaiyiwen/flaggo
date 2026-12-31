@@ -12,7 +12,7 @@ use flaggo_contract::{
     DecisionContractValidationResult, DecisionExecutable, DecisionExecutableActivationRequest,
     ExecutableRule, JsonValue, ResourceScope, RuleWhen,
     digests::is_sha256_digest,
-    validation::{is_decision_name, validate_contract},
+    validation::{is_exact_identifier, validate_contract},
 };
 use flaggo_contract_store::AcceptedContractVersion;
 use flaggo_executable_store::{
@@ -75,9 +75,7 @@ impl ContractLifecycle {
     ) -> Result<DecisionContractValidationResult> {
         let name = &resource.name;
         self.observe("contract.validate", name, None, async {
-            resource
-                .resource_key()
-                .map_err(|_| ServiceError::InvalidArgument)?;
+            validate_resource(resource)?;
             if ContractResourceId::try_from(contract).map_err(|_| ServiceError::InvalidContract)?
                 != *resource
             {
@@ -200,11 +198,11 @@ impl ContractLifecycle {
         digest: Option<&str>,
     ) -> Result<Option<ContractVersion>> {
         let name = resource.name.as_str();
-        resource
-            .resource_key()
-            .map_err(|_| ServiceError::InvalidArgument)?;
+        validate_resource(resource)?;
         self.observe("contract.read", name, digest, async {
-            validate_identity(name, digest)?;
+            if let Some(digest) = digest {
+                validate_digest(digest)?;
+            }
             let accepted = match digest {
                 Some(digest) => self.authority.get_contract(resource, digest).await?,
                 None => self.authority.get_current_contract(resource).await?,
@@ -228,9 +226,7 @@ impl ContractLifecycle {
     }
 
     pub async fn objective(&self, scope: &ResourceScope) -> Result<ApplicationObjective> {
-        scope
-            .validate()
-            .map_err(|_| ServiceError::InvalidArgument)?;
+        validate_scope(scope)?;
         self.observe("objective.read", "", None, async {
             let declaration = self.authority.objective(scope).await?;
             Ok((ApplicationObjective { declaration }, "success"))
@@ -243,9 +239,7 @@ impl ContractLifecycle {
         scope: &ResourceScope,
         objective: ApplicationObjective,
     ) -> Result<ApplicationObjective> {
-        scope
-            .validate()
-            .map_err(|_| ServiceError::InvalidArgument)?;
+        validate_scope(scope)?;
         self.observe("objective.replace", "", None, async {
             let declaration = objective.declaration.as_deref();
             if declaration.is_some_and(|text| text.trim().is_empty()) {
@@ -263,9 +257,7 @@ impl ContractLifecycle {
         limit: i32,
         cursor: Option<&str>,
     ) -> Result<ContractVersionCatalog> {
-        scope
-            .validate()
-            .map_err(|_| ServiceError::InvalidArgument)?;
+        validate_scope(scope)?;
         self.observe("contract.catalog.read", "", None, async {
             validate_limit(limit)?;
             let page = self.authority.catalog(scope, limit, cursor).await?;
@@ -296,11 +288,8 @@ impl ContractLifecycle {
         cursor: Option<&str>,
     ) -> Result<Option<VersionList>> {
         let name = resource.name.as_str();
-        resource
-            .resource_key()
-            .map_err(|_| ServiceError::InvalidArgument)?;
+        validate_resource(resource)?;
         self.observe("contract.read", name, None, async {
-            validate_name(name)?;
             validate_limit(limit)?;
             let Some(current) = self.authority.get_current_contract(resource).await? else {
                 return Ok((None, "not_found"));
@@ -339,11 +328,9 @@ impl ContractLifecycle {
         submission: AnalysisCandidateSubmission,
     ) -> Result<(CandidateResult, bool)> {
         let name = resource.name.as_str();
-        resource
-            .resource_key()
-            .map_err(|_| ServiceError::InvalidArgument)?;
+        validate_resource(resource)?;
         self.observe("candidate.submit", name, Some(digest), async {
-            validate_identity(name, Some(digest))?;
+            validate_digest(digest)?;
             let provenance = &submission.provenance;
             for text in [
                 &provenance.workspace_id,
@@ -413,11 +400,9 @@ impl ContractLifecycle {
         history: bool,
     ) -> Result<Option<ExecutableListing>> {
         let name = resource.name.as_str();
-        resource
-            .resource_key()
-            .map_err(|_| ServiceError::InvalidArgument)?;
+        validate_resource(resource)?;
         self.observe("contract.executables.read", name, Some(digest), async {
-            validate_identity(name, Some(digest))?;
+            validate_digest(digest)?;
             validate_limit(limit)?;
             if self
                 .authority
@@ -467,12 +452,10 @@ impl ContractLifecycle {
         request: DecisionExecutableActivationRequest,
     ) -> Result<ActivationResult> {
         let name = resource.name.as_str();
-        resource
-            .resource_key()
-            .map_err(|_| ServiceError::InvalidArgument)?;
+        validate_resource(resource)?;
         self.observe("candidate.activate", name, Some(digest), async {
             record_candidate(candidate);
-            validate_identity(name, Some(digest))?;
+            validate_digest(digest)?;
             validate_digest(candidate)?;
             validate_digest(&request.expected_active_executable_digest)?;
             if request.expected_candidate_state_version < 0
@@ -594,12 +577,23 @@ fn state_name(state: LifecycleState) -> &'static str {
     }
 }
 
-fn validate_name(name: &str) -> Result<()> {
-    if is_decision_name(name) {
+fn validate_scope(scope: &ResourceScope) -> Result<()> {
+    if [&scope.tenant, &scope.application, &scope.environment]
+        .into_iter()
+        .all(|value| is_exact_identifier(value))
+    {
         Ok(())
     } else {
         Err(ServiceError::InvalidArgument)
     }
+}
+
+fn validate_resource(resource: &ContractResourceId) -> Result<()> {
+    validate_scope(&resource.scope)?;
+    if !is_exact_identifier(&resource.name) {
+        return Err(ServiceError::InvalidArgument);
+    }
+    Ok(())
 }
 
 fn validate_digest(digest: &str) -> Result<()> {
@@ -608,14 +602,6 @@ fn validate_digest(digest: &str) -> Result<()> {
     } else {
         Err(ServiceError::InvalidArgument)
     }
-}
-
-fn validate_identity(name: &str, digest: Option<&str>) -> Result<()> {
-    validate_name(name)?;
-    if let Some(digest) = digest {
-        validate_digest(digest)?;
-    }
-    Ok(())
 }
 
 fn validate_limit(limit: i32) -> Result<()> {

@@ -7,7 +7,10 @@ reading and writing, normalized SHA-256 identities and contract/schema/value/run
 executable validation. Both Rust HTTP services compose this module.
 
 `DecisionContract` contains authority, name, expression syntax, attributes,
-result and optional authored rules. It rejects `learning`. `ApplicationObjective`
+result and optional authored rules. Both the decision and any supplied
+`authoredExecutable` must be JSON objects. Omit `authoredExecutable` for a
+default-only decision; explicit null is invalid. Decisions reject `learning`.
+`ApplicationObjective`
 is a separate owner declaration, never a digest input or analyst interpretation.
 Only `{"declaration":null}` requests a clear.
 
@@ -53,9 +56,8 @@ null required-property entry during value validation) return an explicit
 `ContractExpressionValidator` checks typed predicates and return expressions.
 Without an adapter, validation intentionally matches the .NET validator's
 no-expression-validator overload. This is not full service admission.
-Reference quirks, including final-LF identifier matching and inapplicable
-string keywords on collection schemas, are
-preserved rather than silently corrected.
+Management v5 requires whole-string matches for scope identifiers and
+decision names. The legacy final-LF exception does not apply to them.
 
 Identity normalization removes descriptions only at model metadata locations,
 preserves literal/default values and rule/ordinary-array order, sorts named

@@ -17,8 +17,43 @@ fn serialize_optional_double<S: serde::Serializer>(
     value.serialize(serializer)
 }
 
-fn present_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+// Serde's derived struct decoder also accepts positional arrays. Use its field
+// decoder only after entering a map, without buffering or normalizing literals.
+macro_rules! object_only {
+    ($model:ident) => {
+        impl Serialize for $model {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                $model::serialize(self, serializer)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $model {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Object;
+                impl<'de> serde::de::Visitor<'de> for Object {
+                    type Value = $model;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str(concat!("a ", stringify!($model), " object"))
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        map: A,
+                    ) -> Result<$model, A::Error> {
+                        $model::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    }
+                }
+                deserializer.deserialize_map(Object)
+            }
+        }
+    };
 }
 
 fn non_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -38,25 +73,25 @@ pub struct AuthorityScope {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_string"
+        deserialize_with = "present"
     )]
     pub tenant: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_string"
+        deserialize_with = "present"
     )]
     pub application: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_string"
+        deserialize_with = "present"
     )]
     pub environment: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecisionContract {
     pub authority: AuthorityScope,
     pub name: String,
@@ -64,9 +99,15 @@ pub struct DecisionContract {
     pub expression_syntax: String,
     pub attributes: Vec<Option<ContractAttribute>>,
     pub result: ContractResult,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub authored_executable: Option<AuthoredExecutable>,
 }
+
+object_only!(DecisionContract);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "IndexMap<String, Option<String>>")]
@@ -170,10 +211,12 @@ pub struct ValueSchema {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthoredExecutable {
     pub rules: Vec<Option<AuthoredRule>>,
 }
+
+object_only!(AuthoredExecutable);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -230,7 +273,7 @@ pub struct ExpressionWhen {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_string"
+        deserialize_with = "present"
     )]
     pub expression: Option<String>,
 }

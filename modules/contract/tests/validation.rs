@@ -168,9 +168,22 @@ fn runtime_input_requires_random_but_does_not_require_every_declared_attribute()
 }
 
 #[test]
-fn decision_name_final_newline_behavior() {
+fn management_rejects_final_newlines_even_when_the_legacy_matcher_accepts_them() {
     assert!(validation::is_decision_name("accepted\n"));
     assert!(!validation::is_decision_name("rejected\r\n"));
+    let mut contract = fixture();
+    contract.name.push('\n');
+    contract.authority.tenant.as_mut().unwrap().push('\n');
+    let result = validation::validate_contract(&contract, None).unwrap();
+    assert!(result.contract_digest.is_none());
+    assert_eq!(
+        result
+            .issues
+            .iter()
+            .map(|issue| issue.path.as_str())
+            .collect::<Vec<_>>(),
+        ["/authority/tenant", "/name"]
+    );
 }
 
 #[derive(Default)]
