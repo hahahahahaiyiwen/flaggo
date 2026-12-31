@@ -38,13 +38,13 @@ test("structured log observer captures complete JSON objects", () => {
 
   observer.write("not json\n{\"event.name\":\"flaggo.service.");
   observer.write(
-    "started\",\"flaggo.materializer.active_route_count\":2}\n",
+    "started\",\"flaggo.materializer.pending_batch_count\":2}\n",
   );
   observer.end();
 
   assert.deepEqual(entries, [{
     "event.name": "flaggo.service.started",
-    "flaggo.materializer.active_route_count": 2,
+    "flaggo.materializer.pending_batch_count": 2,
   }]);
 });
 

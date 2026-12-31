@@ -4,7 +4,7 @@
 
 Evidence Materializer is the composition root that turns retained OTLP export
 requests into query-ready observations. It reads the Raw OTLP Inbox forward
-through one global checkpoint, decodes and routes individual signals, and
+through one global checkpoint, decodes individual signals, and
 transactionally writes Evidence Store projections. Producing versions are
 recorded as provenance without replaying completed inbox batches after an
 upgrade.
@@ -12,8 +12,8 @@ upgrade.
 The shared implementation lives in `flaggo-evidence-materialization` without
 SQLite dependencies. This app supplies local adapters and process lifecycle.
 
-Existing schema-5 evidence databases require `--migrate-v5-to-v6` before opening
-with this worker. No replay or reclassification is performed. See
+Use a fresh schema-7 Evidence Store. Older stores are rejected, not migrated:
+projection time cannot reconstruct first inbox receipt time. See
 [receiver-attested evidence](../../modules/evidence-store/README.md#receiver-attested-evidence)
 for exact browser record binding, class-specific identity and query semantics.
 
@@ -27,14 +27,13 @@ The canonical cross-app lifecycle is documented in
 - Derive declared tenant, application, and environment from required
   `flaggo.*` Resource attributes.
 - Recognize built-in Flaggo protocol observations.
-- Fetch and durably cache the current contract catalog when configured.
-- Compile ordinary application-telemetry routes from that catalog.
+- Project supported authorized signals without a contract catalog. Preserve
+  `service.version` when present; missing release and target remain unknown.
 - Derive logical observation identity and canonical content digests.
 - Deduplicate exact repeats and record conflicting content explicitly.
 - Atomically commit each processed batch page's observations, inbox provenance,
   diagnostics, conflicts, and forward checkpoint.
-- Persist each validated catalog update independently from batch projection.
-- Emit structured lifecycle, committed-page, catalog, backlog, freshness, and
+- Emit structured lifecycle, committed-page, backlog, freshness, and
   fatal-failure telemetry.
 
 ## Boundaries
@@ -58,49 +57,35 @@ Evidence Materializer does not:
 
 - accept or acknowledge OTLP requests;
 - delete or retain Raw OTLP Inbox batches;
-- revisit completed batches when the contract catalog changes;
+- revisit completed batches when a definition changes;
 - eagerly associate reusable observations with contracts;
 - correlate decisions and outcomes or decide whether telemetry is usable
   learning evidence;
 - generate executable candidates; or
 - validate or activate executables.
 
-Catalog unavailability retains the last valid durable catalog. With no catalog,
-the worker still recognizes supported built-in Flaggo observations and uses an
-empty route map for ordinary application telemetry.
-
-Catalog activation and batch projection are separate durable writes. A catalog
-may be cached while the forward checkpoint remains unchanged; the next batch
-transaction applies the currently active catalog and advances the checkpoint
-only with its complete projection.
+SDK v2 receipts carry a strict input snapshot, not outcomes. Invalid reserved
+records produce diagnostics. Only the first accepted receipt per scoped decision
+ID and source namespace can contribute to [exact-version activity](../../modules/evidence-store/README.md#activity).
+The worker neither schedules analysis nor changes serving state.
 
 ## State and dependencies
 
 | Boundary | Access | Purpose |
 | --- | --- | --- |
 | Raw OTLP Inbox | Read only | Consume retained pending export requests after the checkpoint |
-| Evidence Store | Owner and writer | Observations, materialization provenance, diagnostics, conflicts, checkpoint, and catalog cache |
-| Contract Service catalog API | Optional read | Refresh current application-telemetry routes with ETag validation |
+| Evidence Store | Owner and writer | Observations, first inbox time, provenance, diagnostics, conflicts and checkpoint |
 
 The Raw OTLP Inbox and Evidence Store currently share one SQLite database URL,
 but they retain separate schemas and owners. Starting a materializer explicitly
 compares and replaces the durable projection claim. Only the current epoch may
-commit projections or catalog updates. Each new projection checks its expected
+commit projections. Each new projection checks its expected
 previous checkpoint in the same transaction. An older worker fails closed and
 exits when it observes a fence conflict.
 
 This is ordered ownership replacement, not a time-expiring distributed lease.
 No worker-clock assumption, hosted lease duration or automatic failover policy
-is introduced. Schema 5 adds ownership metadata without rewriting observations,
-catalog bytes or checkpoints. Schema 6 adds source class and bound contract name;
-existing observations remain legacy-unknown without a bound name, rehash or replay.
-Stop writers, back up the database, then run each migration from its source version:
-
-```powershell
-$env:FLAGGO_DATABASE_URL = "<existing SQLite URL>"
-cargo run -p flaggo-evidence-materializer -- --migrate-v4-to-v5
-cargo run -p flaggo-evidence-materializer -- --migrate-v5-to-v6
-```
+is introduced.
 
 ## Execution model
 
@@ -119,7 +104,7 @@ oldest pending age, newest evidence time, and evidence freshness.
 
 The worker uses instrumentation scope `flaggo.evidence-materializer`. Every
 poll emits a `flaggo.materializer.page` root span with an idle, success, or
-failure outcome. Catalog refreshes use a separate client span. Bounded metrics
+failure outcome. Bounded metrics
 cover page attempts and duration, pending work, oldest pending age, evidence
 freshness, and materialized item outcomes.
 
@@ -133,9 +118,7 @@ cannot alter checkpoint or Evidence Store commits.
 | Environment variable | Meaning |
 | --- | --- |
 | `FLAGGO_DATABASE_URL` | Shared SQLx SQLite database URL; defaults to `sqlite://flaggo.db` |
-| `FLAGGO_CONTRACT_CATALOG_URL` | Optional Contract Service current-catalog endpoint |
 | `FLAGGO_MATERIALIZER_POLL_INTERVAL_MS` | Inbox polling interval; defaults to 250 ms |
-| `FLAGGO_MATERIALIZER_CATALOG_INTERVAL_SECONDS` | Catalog refresh interval; defaults to 30 seconds |
 
 ## Run
 

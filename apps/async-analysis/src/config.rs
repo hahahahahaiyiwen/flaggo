@@ -53,6 +53,7 @@ pub struct AnalysisServiceConfig {
     pub catalog_url: Option<String>,
     pub contract_service_url: String,
     pub resource_scope: flaggo_contract::ResourceScope,
+    pub telemetry_grants: Vec<flaggo_evidence_store::telemetry::SourceGrant>,
     pub workspace_root: PathBuf,
     pub copilot_home: PathBuf,
     pub skill_directory: PathBuf,
@@ -73,7 +74,7 @@ impl AnalysisServiceConfig {
     pub fn from_environment() -> Result<Self, String> {
         let required = |name| {
             optional_nonempty(name)?
-                .ok_or_else(|| format!("{name} is required for the scoped v4 client"))
+                .ok_or_else(|| format!("{name} is required for scoped analysis"))
         };
         let resource_scope = flaggo_contract::ResourceScope::new(
             required(TENANT_ENVIRONMENT_VARIABLE)?,
@@ -122,6 +123,8 @@ impl AnalysisServiceConfig {
             skill_directory(optional_nonempty(SKILL_DIRECTORY_ENVIRONMENT_VARIABLE)?)?;
         Ok(Self {
             resource_scope,
+            telemetry_grants: serde_json::from_str(&required("FLAGGO_ANALYSIS_TELEMETRY_GRANTS")?)
+                .map_err(|_| "invalid FLAGGO_ANALYSIS_TELEMETRY_GRANTS")?,
             cycle_limits: flaggo_analysis_domain::CycleLimits {
                 max_attempts: {
                     let value = parse_integer("FLAGGO_ANALYSIS_CYCLE_MAX_ATTEMPTS", 8_u32)?;

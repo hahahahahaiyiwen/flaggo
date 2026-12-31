@@ -5,7 +5,7 @@ use opentelemetry_proto::tonic::{
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use flaggo_evidence_store::{EvidenceSignal, SourceKey};
+use flaggo_evidence_store::{EvidenceSignal, EvidenceSourceSelector};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
@@ -73,8 +73,8 @@ impl Candidate {
             .map_or(&[], |resource| resource.attributes.as_slice())
     }
 
-    pub fn source_key(&self) -> SourceKey {
-        SourceKey {
+    pub fn source_key(&self) -> EvidenceSourceSelector {
+        EvidenceSourceSelector {
             signal: self.signal,
             instrumentation_scope: self.instrumentation_scope.clone(),
             signal_name: self.signal_name.clone(),

@@ -13,6 +13,7 @@ const EVENT_NAME: &str = "flaggo.decision.received";
 
 pub(crate) struct BuiltInDecision {
     pub decision_id: String,
+    pub contract_name: String,
     pub contract_digest: String,
 }
 
@@ -62,11 +63,21 @@ fn validate(candidate: &Candidate) -> Result<BuiltInDecision, String> {
         value == "decision.received"
     })?;
     let decision_id = require_string(&attributes, "flaggo.decision.id", is_uuid_v4)?;
-    require_string(&attributes, "flaggo.contract.name", is_decision_name)?;
+    let contract_name = require_string(&attributes, "flaggo.contract.name", is_decision_name)?;
     let contract_digest = require_string(&attributes, "flaggo.contract.digest", is_sha256_digest)?;
     require_string(&attributes, "flaggo.executable.digest", is_sha256_digest)?;
+    require_string(&attributes, "flaggo.input.attributes.json", |text| {
+        let Ok(Value::Object(inputs)) = flaggo_contract::strict_json::deserialize(text.as_bytes())
+        else {
+            return false;
+        };
+        inputs.len() <= 128
+            && inputs.keys().all(|name| {
+                is_bounded_name(name, |byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+    })?;
     let result_json = require_string(&attributes, "flaggo.result.json", |value| {
-        !value.is_empty() && serde_json::from_str::<Value>(value).is_ok()
+        flaggo_contract::strict_json::deserialize::<Value>(value.as_bytes()).is_ok()
     })?;
     let result_hash = require_string(&attributes, "flaggo.result.hash", is_sha256_digest)?;
     if result_hash != sha256(result_json.as_bytes()) {
@@ -95,20 +106,13 @@ fn validate(candidate: &Candidate) -> Result<BuiltInDecision, String> {
         return Err("flaggo.request.correlation_id is invalid".to_owned());
     }
 
-    for (key, value) in &attributes {
-        if is_known_attribute(key) {
-            continue;
-        }
-        let Some(name) = key.strip_prefix("flaggo.correlation.") else {
-            return Err(format!("unexpected protocol attribute '{key}'"));
-        };
-        if !is_correlation_name(name) || !is_correlation_value(value) {
-            return Err(format!("invalid correlation attribute '{key}'"));
-        }
+    if attributes.keys().any(|key| !is_known_attribute(key)) {
+        return Err("unexpected protocol attribute".into());
     }
 
     Ok(BuiltInDecision {
         decision_id,
+        contract_name,
         contract_digest,
     })
 }
@@ -167,22 +171,13 @@ fn is_known_attribute(value: &str) -> bool {
             | "flaggo.contract.name"
             | "flaggo.contract.digest"
             | "flaggo.executable.digest"
+            | "flaggo.input.attributes.json"
             | "flaggo.result.json"
             | "flaggo.result.hash"
             | "flaggo.evaluation.source"
             | "flaggo.evaluation.rule"
             | "flaggo.request.correlation_id"
     )
-}
-
-fn is_correlation_value(value: &AnyValue) -> bool {
-    match value.value {
-        Some(any_value::Value::StringValue(_))
-        | Some(any_value::Value::BoolValue(_))
-        | Some(any_value::Value::IntValue(_)) => true,
-        Some(any_value::Value::DoubleValue(value)) => value.is_finite(),
-        _ => false,
-    }
 }
 
 fn is_sha256_digest(value: &str) -> bool {
@@ -213,10 +208,6 @@ fn is_member_name(value: &str) -> bool {
     is_decision_name(value)
 }
 
-fn is_correlation_name(value: &str) -> bool {
-    is_bounded_name(value, |byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
 fn is_bounded_name(value: &str, valid: impl Fn(u8) -> bool) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -234,6 +225,40 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+
+    #[test]
+    fn invalid_input_snapshots_are_protocol_errors_not_ordinary_signals() {
+        let corpus: Value = serde_json::from_slice(include_bytes!(
+            "../../../contracts/fixtures/telemetry-v2/application.json"
+        ))
+        .unwrap();
+        let mut attrs = valid_protocol_attributes();
+        attrs.retain(|item| item.key != "flaggo.input.attributes.json");
+        assert!(matches!(
+            evaluate(&candidate(EvidenceSignal::Log, EVENT_NAME, attrs.clone())),
+            BuiltInEvaluation::Invalid(_)
+        ));
+        for input in corpus["sdk"]["invalidInputJson"].as_array().unwrap() {
+            let mut invalid = attrs.clone();
+            invalid.push(string_attribute(
+                "flaggo.input.attributes.json",
+                input.as_str().unwrap(),
+            ));
+            assert!(
+                matches!(
+                    evaluate(&candidate(EvidenceSignal::Log, EVENT_NAME, invalid)),
+                    BuiltInEvaluation::Invalid(_)
+                ),
+                "{input}"
+            );
+        }
+        let mut legacy = valid_protocol_attributes();
+        legacy.push(string_attribute("flaggo.correlation.workerId", "1"));
+        assert!(matches!(
+            evaluate(&candidate(EvidenceSignal::Log, EVENT_NAME, legacy)),
+            BuiltInEvaluation::Invalid(_)
+        ));
+    }
 
     #[test]
     fn non_log_signals_cannot_become_valid_protocol_events() {
@@ -309,6 +334,7 @@ mod tests {
                 "sha256:1111111111111111111111111111111111111111111111111111111111111111",
             ),
             string_attribute("flaggo.result.json", "4"),
+            string_attribute("flaggo.input.attributes.json", "{}"),
             string_attribute("flaggo.result.hash", &sha256(b"4")),
             string_attribute("flaggo.evaluation.source", "default"),
         ]

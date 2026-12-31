@@ -4,8 +4,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     AuthorityScope, EvidenceDiagnostic, EvidenceMaterializationCommit, EvidenceObservation,
-    EvidenceObservationWrite, EvidenceSignal, EvidenceStoreError, MaterializerVersions, SourceKey,
-    StoredContractCatalog,
+    EvidenceObservationWrite, EvidenceSignal, EvidenceSourceSelector, EvidenceStoreError,
+    MaterializerVersions,
 };
 
 /// The first accepted row found by `logical_source_id` alone, across all versions.
@@ -111,15 +111,6 @@ pub fn verify_observation_identity(
     Ok(())
 }
 
-pub fn validate_catalog(catalog: &StoredContractCatalog) -> Result<(), EvidenceStoreError> {
-    if catalog.etag.is_empty() || catalog.etag.chars().any(char::is_control) {
-        return Err(EvidenceStoreError::InvalidWrite(
-            "catalog ETag must be non-empty and contain no control characters".to_owned(),
-        ));
-    }
-    validate_json("contract catalog", &catalog.payload)
-}
-
 pub fn validate_commit(commit: &EvidenceMaterializationCommit) -> Result<(), EvidenceStoreError> {
     validate_versions(&commit.key.versions)?;
     if commit.inbox_batch_id == 0 {
@@ -160,10 +151,21 @@ fn validate_versions(versions: &MaterializerVersions) -> Result<(), EvidenceStor
 
 pub fn validate_observation(observation: &EvidenceObservation) -> Result<(), EvidenceStoreError> {
     if let Some(name) = observation.origin.bound_contract_name()
-        && (!crate::is_authority_identifier(name) || observation.contract_digest.is_none())
+        && observation.contract_name.as_deref() != Some(name)
     {
         return Err(EvidenceStoreError::InvalidWrite(
             "browser evidence requires an exact contract name and digest".into(),
+        ));
+    }
+    if observation.contract_name.is_some() != observation.contract_digest.is_some()
+        || observation
+            .contract_name
+            .as_deref()
+            .is_some_and(|name| !crate::is_authority_identifier(name))
+        || observation.service_version.as_deref() == Some("")
+    {
+        return Err(EvidenceStoreError::InvalidWrite(
+            "invalid telemetry attribution".into(),
         ));
     }
     for (name, digest) in [
@@ -191,7 +193,7 @@ pub fn validate_observation(observation: &EvidenceObservation) -> Result<(), Evi
     validate_versions(&observation.versions)
 }
 
-fn validate_source(source: &SourceKey) -> Result<(), EvidenceStoreError> {
+pub(crate) fn validate_source(source: &EvidenceSourceSelector) -> Result<(), EvidenceStoreError> {
     if source.instrumentation_scope.is_empty() || source.signal_name.is_empty() {
         return Err(EvidenceStoreError::InvalidWrite(
             "source instrumentation scope and signal name must not be empty".to_owned(),

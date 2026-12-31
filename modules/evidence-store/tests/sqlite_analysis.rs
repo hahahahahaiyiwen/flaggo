@@ -1,12 +1,13 @@
+use flaggo_evidence_store::telemetry::*;
 use std::{num::NonZeroU32, path::Path, str::FromStr, time::Duration};
 
 use chrono::{DateTime, Utc};
 use flaggo_evidence_store::{
-    AuthorityScope, EvidenceAnalysisStore, EvidenceMaterializationCommit, EvidenceObservation,
-    EvidenceObservationWrite, EvidenceQueryLimits, EvidenceQueryRequest, EvidenceQueryScope,
-    EvidenceSignal, EvidenceSourceSelector, EvidenceStore, EvidenceStoreError, EvidenceValue,
-    ForwardMaterializationKey, MaterializerVersions, SQLITE_EVIDENCE_QUERY_CAPABILITIES, SourceKey,
-    SqliteEvidenceAnalysisStore, SqliteEvidenceStore,
+    AuthorityScope, EvidenceMaterializationCommit, EvidenceObservation, EvidenceObservationWrite,
+    EvidenceQueryLimits, EvidenceQueryRequest, EvidenceSignal, EvidenceSourceSelector,
+    EvidenceStore, EvidenceStoreError, EvidenceValue, ForwardMaterializationKey,
+    MaterializerVersions, SQLITE_EVIDENCE_QUERY_CAPABILITIES, SqliteEvidenceAnalysisStore,
+    SqliteEvidenceStore,
 };
 use flaggo_raw_otlp_inbox::{
     DEFAULT_OTLP_PROFILE_VERSION, NewRawOtlpBatch, OtlpSignal, OtlpTransportCompression,
@@ -26,99 +27,6 @@ async fn claim(writer: &SqliteEvidenceStore) -> flaggo_evidence_store::Projectio
 }
 
 #[tokio::test]
-async fn retained_contract_name_with_final_lf_keeps_live_evidence_access_without_aliasing() {
-    use flaggo_contract::{
-        ContractResourceId, DecisionContract, digests::contract_digest, strict_json,
-    };
-    use flaggo_contract_store::SqliteContractVersionStore;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("existing.db");
-    let url = sqlite_url(&path);
-    let contracts = SqliteContractVersionStore::open(&path, None).await.unwrap();
-    contracts.initialize(None).await.unwrap();
-    let contract: DecisionContract = serde_json::from_value(serde_json::json!({
-        "authority": {"tenant":"local","application":"worker","environment":"test"},
-        "name":"sample\n","expression_syntax":"flaggo.cel/v1",
-        "attributes":[], "result":{"schema":{"type":"integer"},"default":1}
-    }))
-    .unwrap();
-    let id = ContractResourceId::try_from(&contract).unwrap();
-    let key = id.resource_key().unwrap();
-    let digest = contract_digest(&contract, None).unwrap();
-    // Fixture an existing immutable version, not a new publication via today's writer.
-    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
-    sqlx::query("INSERT INTO decision_contract_resources VALUES (?, ?, 'local', 'worker', 'test')")
-        .bind(&key)
-        .bind(&id.name)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO decision_contract_versions VALUES (?, ?, '2026-03-01T10:00:00.0000000+00:00', ?)")
-        .bind(&key).bind(&digest).bind(strict_json::serialize(&contract).unwrap()).execute(&pool).await.unwrap();
-    pool.close().await;
-    contracts.close().await;
-    let contracts = SqliteContractVersionStore::open(&path, None).await.unwrap();
-    let retained = contracts.get(&id, &digest, None).await.unwrap().unwrap();
-    let mut trimmed = id.clone();
-    trimmed.name = "sample".into();
-    assert!(
-        contracts
-            .get(&trimmed, &digest, None)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let writer = SqliteEvidenceStore::connect(&url).await.unwrap();
-    for (n, origin) in [
-        (1, flaggo_evidence_store::ObservationOrigin::LegacyUnknown),
-        (
-            2,
-            flaggo_evidence_store::ObservationOrigin::BrowserReported {
-                contract_name: trimmed.name,
-            },
-        ),
-    ] {
-        let mut row = observation(&n.to_string(), 100, 1);
-        row.origin = origin;
-        row.contract_digest = Some(digest.clone());
-        writer
-            .commit(
-                claim(&writer).await,
-                writer.forward_checkpoint().await.unwrap(),
-                commit(n, row),
-            )
-            .await
-            .unwrap();
-    }
-    let reader = SqliteEvidenceAnalysisStore::connect(&url).await.unwrap();
-    let result = reader
-        .query(
-            &EvidenceQueryScope {
-                contract_name: retained.contract.name,
-                contract_digest: retained.contract_digest,
-                ..scope()
-            },
-            EvidenceQueryRequest {
-                profile: SQLITE_EVIDENCE_QUERY_CAPABILITIES.profile.into(),
-                sql: "SELECT source_class FROM observations".into(),
-                limits: limits(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(result.rows.len(), 1);
-    assert_eq!(
-        result.rows[0]["source_class"],
-        EvidenceValue::Text {
-            value: "legacy-unknown".into()
-        }
-    );
-    reader.close().await;
-    writer.close().await;
-    contracts.close().await;
-}
-
-#[tokio::test]
 async fn ingestion_and_materialization_commit_during_an_analysis_snapshot() {
     let directory = tempfile::tempdir().expect("temporary shared database");
     let database_url = sqlite_url(&directory.path().join("flaggo.db"));
@@ -132,6 +40,7 @@ async fn ingestion_and_materialization_commit_during_an_analysis_snapshot() {
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             commit(1, observation("first", 100, 1)),
         )
         .await
@@ -172,6 +81,7 @@ async fn ingestion_and_materialization_commit_during_an_analysis_snapshot() {
             .commit(
                 claim(&writer).await,
                 writer.forward_checkpoint().await.unwrap(),
+                fixed_time(),
                 commit(2, observation("second", 100, 2)),
             )
             .await
@@ -217,13 +127,12 @@ async fn query_timeout_interrupts_sqlite_and_releases_the_connection() {
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             seed,
         )
         .await
         .expect("seed");
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
-        .await
-        .expect("reader");
+    let reader = connect_reader(&database_url).await.expect("reader");
     let started = std::time::Instant::now();
     let result = reader
         .query(
@@ -242,7 +151,7 @@ async fn query_timeout_interrupts_sqlite_and_releases_the_connection() {
         .await;
     assert!(matches!(
         result,
-        Err(EvidenceStoreError::QueryLimit("time"))
+        Err(ReadError::Store(EvidenceStoreError::QueryLimit("time")))
     ));
     for _ in 0..3 {
         reader
@@ -276,11 +185,12 @@ async fn subsequent_live_queries_include_late_materialization_of_old_events() {
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             commit(1, observation("first", 100, 1)),
         )
         .await
         .expect("first observation");
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
+    let reader = connect_reader(&database_url)
         .await
         .expect("analysis reader");
     let query = EvidenceQueryRequest {
@@ -300,6 +210,7 @@ async fn subsequent_live_queries_include_late_materialization_of_old_events() {
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             commit(2, observation("late", 50, 2)),
         )
         .await
@@ -345,13 +256,12 @@ async fn dropping_a_query_interrupts_backend_work_before_connection_reuse() {
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             seed,
         )
         .await
         .unwrap();
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
-        .await
-        .unwrap();
+    let reader = connect_reader(&database_url).await.unwrap();
     let request = EvidenceQueryRequest {
         profile: reader.query_capabilities().profile.to_owned(),
         sql: "SELECT count(*) FROM observations a CROSS JOIN observations b CROSS JOIN observations c \
@@ -395,6 +305,7 @@ async fn supports_bounded_aggregate_analysis_with_named_ctes() {
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             commit(1, observation("first", 100, 1)),
         )
         .await
@@ -403,11 +314,12 @@ async fn supports_bounded_aggregate_analysis_with_named_ctes() {
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             commit(2, observation("second", 100, 3)),
         )
         .await
         .expect("second observation");
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
+    let reader = connect_reader(&database_url)
         .await
         .expect("analysis reader");
 
@@ -415,7 +327,7 @@ async fn supports_bounded_aggregate_analysis_with_named_ctes() {
     assert!(capabilities.functions.contains(&"avg"));
     assert!(capabilities.features.contains(&"grouping"));
     assert_eq!(capabilities.relations[0].name, "observations");
-    assert_eq!(capabilities.relations[0].columns.len(), 18);
+    assert_eq!(capabilities.relations[0].columns.len(), 24);
     assert_eq!(
         serde_json::to_value(capabilities.relations[0].columns[0]).unwrap(),
         serde_json::json!({"name": "observation_sequence", "providerType": "INTEGER", "kind":"int64", "nullable":null})
@@ -469,13 +381,12 @@ async fn distinguishes_complete_empty_and_truncated_results_with_one_row_lookahe
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             seed,
         )
         .await
         .unwrap();
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
-        .await
-        .unwrap();
+    let reader = connect_reader(&database_url).await.unwrap();
     for (max_rows, saved, truncated) in [(100, 100, true), (125, 125, false), (200, 125, false)] {
         let result = reader.query(&scope(), EvidenceQueryRequest {
             profile: SQLITE_EVIDENCE_QUERY_CAPABILITIES.profile.to_owned(),
@@ -516,7 +427,10 @@ async fn distinguishes_complete_empty_and_truncated_results_with_one_row_lookahe
             },
         )
         .await;
-    assert!(matches!(bytes, Err(EvidenceStoreError::QueryLimit("byte"))));
+    assert!(matches!(
+        bytes,
+        Err(ReadError::Store(EvidenceStoreError::QueryLimit("byte")))
+    ));
     reader.close().await;
     writer.close().await;
 }
@@ -530,13 +444,12 @@ async fn prepares_aliases_and_declared_types_even_for_empty_results() {
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             commit(1, observation("first", 100, 1)),
         )
         .await
         .unwrap();
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
-        .await
-        .unwrap();
+    let reader = connect_reader(&database_url).await.unwrap();
     let projection = "SELECT observation_sequence AS sequence, signal_name AS name, \
         json_extract(payload_json, '$.value') AS value, observation_sequence + 1 AS next, \
         CAST(observation_sequence AS TEXT) AS cast_value FROM observations";
@@ -577,7 +490,7 @@ async fn prepares_aliases_and_declared_types_even_for_empty_results() {
                     sql: sql.to_owned(),
                     limits: limits(),
                 }).await,
-                Err(EvidenceStoreError::InvalidQuery(message)) if message.contains("duplicate output")
+                Err(ReadError::Store(EvidenceStoreError::InvalidQuery(message))) if message.contains("duplicate output")
             ),
             "{sql}"
         );
@@ -587,7 +500,7 @@ async fn prepares_aliases_and_declared_types_even_for_empty_results() {
 }
 
 #[tokio::test]
-async fn live_queries_preserve_authority_exact_or_null_contract_and_source_filters() {
+async fn live_queries_preserve_authority_and_source_across_versions() {
     let directory = tempfile::tempdir().unwrap();
     let database_url = sqlite_url(&directory.path().join("evidence.db"));
     let writer = SqliteEvidenceStore::connect(&database_url).await.unwrap();
@@ -595,6 +508,7 @@ async fn live_queries_preserve_authority_exact_or_null_contract_and_source_filte
     let mut observations = vec![observation("matching", 100, 1)];
     let mut null_contract = observation("null-contract", 200, 2);
     null_contract.contract_digest = None;
+    null_contract.contract_name = None;
     observations.push(null_contract);
     for field in [
         "tenant",
@@ -653,11 +567,23 @@ async fn live_queries_preserve_authority_exact_or_null_contract_and_source_filte
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             seed,
         )
         .await
         .unwrap();
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
+    let mut metric_scope = scope();
+    metric_scope.source.as_mut().unwrap().signal = EvidenceSignal::Metric;
+    metric_scope.source.as_mut().unwrap().metric_kind = Some("gauge".to_owned());
+    metric_scope.source.as_mut().unwrap().metric_unit = Some("ms".to_owned());
+    let mut event_scope = scope();
+    event_scope.source.as_mut().unwrap().signal = EvidenceSignal::SpanEvent;
+    event_scope.source.as_mut().unwrap().parent_span_name = Some("parent".to_owned());
+    let grants = [scope(), metric_scope.clone(), event_scope.clone()]
+        .into_iter()
+        .map(|scope| SourceGrant::Legacy(scope.source.unwrap()))
+        .collect();
+    let reader = SqliteEvidenceAnalysisStore::connect(&database_url, authority(), grants)
         .await
         .unwrap();
     let result = reader
@@ -672,7 +598,12 @@ async fn live_queries_preserve_authority_exact_or_null_contract_and_source_filte
         )
         .await
         .unwrap();
-    assert_eq!(result.rows.len(), 2);
+    assert_eq!(result.rows.len(), 3);
+    assert!(
+        result
+            .observation_ids
+            .contains(&digest(b"observation:contract"))
+    );
     assert!(
         result
             .observation_ids
@@ -683,13 +614,6 @@ async fn live_queries_preserve_authority_exact_or_null_contract_and_source_filte
             .observation_ids
             .contains(&digest(b"observation:null-contract"))
     );
-    let mut metric_scope = scope();
-    metric_scope.sources[0].signal = EvidenceSignal::Metric;
-    metric_scope.sources[0].metric_kind = Some("gauge".to_owned());
-    metric_scope.sources[0].metric_unit = Some("ms".to_owned());
-    let mut event_scope = scope();
-    event_scope.sources[0].signal = EvidenceSignal::SpanEvent;
-    event_scope.sources[0].parent_span_name = Some("parent".to_owned());
     for (scope, expected) in [
         (&metric_scope, "metric-match"),
         (&event_scope, "event-match"),
@@ -710,21 +634,6 @@ async fn live_queries_preserve_authority_exact_or_null_contract_and_source_filte
             vec![digest(format!("observation:{expected}").as_bytes())]
         );
     }
-    let mut combined = scope();
-    combined.sources.extend(metric_scope.sources);
-    combined.sources.extend(event_scope.sources);
-    let combined_result = reader
-        .query(
-            &combined,
-            EvidenceQueryRequest {
-                profile: SQLITE_EVIDENCE_QUERY_CAPABILITIES.profile.to_owned(),
-                sql: "SELECT observation_id FROM observations".to_owned(),
-                limits: limits(),
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(combined_result.rows.len(), 4);
     reader.close().await;
     writer.close().await;
 }
@@ -736,7 +645,7 @@ async fn rejects_mutation_physical_tables_and_unapproved_functions() {
     let writer = SqliteEvidenceStore::connect(&database_url)
         .await
         .expect("writer");
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
+    let reader = connect_reader(&database_url)
         .await
         .expect("analysis reader");
 
@@ -761,7 +670,7 @@ async fn rejects_mutation_physical_tables_and_unapproved_functions() {
                         },
                     )
                     .await,
-                Err(EvidenceStoreError::InvalidQuery(_))
+                Err(ReadError::Store(EvidenceStoreError::InvalidQuery(_)))
             ),
             "query should be rejected: {sql}"
         );
@@ -780,13 +689,12 @@ async fn negotiated_cells_preserve_precision_variant_columns_and_unsigned_timest
         .commit(
             claim(&writer).await,
             writer.forward_checkpoint().await.unwrap(),
+            fixed_time(),
             commit(1, observation("wide", u64::MAX, 1)),
         )
         .await
         .unwrap();
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
-        .await
-        .unwrap();
+    let reader = connect_reader(&database_url).await.unwrap();
     let mut request = EvidenceQueryRequest {
         profile: "unsupported/v1".to_owned(),
         sql: "SELECT 9223372036854775807 AS largest, -9223372036854775808 AS smallest, \
@@ -796,7 +704,7 @@ async fn negotiated_cells_preserve_precision_variant_columns_and_unsigned_timest
         limits: limits(),
     };
     assert!(matches!(reader.query(&scope(), request.clone()).await,
-        Err(EvidenceStoreError::InvalidQuery(message)) if message.contains("unsupported evidence query profile")));
+        Err(ReadError::Store(EvidenceStoreError::InvalidQuery(message))) if message.contains("unsupported evidence query profile")));
     request.profile = reader.query_capabilities().profile.to_owned();
     let result = reader.query(&scope(), request).await.unwrap();
     let row = &result.rows[0];
@@ -843,19 +751,20 @@ fn limits() -> EvidenceQueryLimits {
     }
 }
 
-fn scope() -> EvidenceQueryScope {
-    EvidenceQueryScope {
-        contract_name: "sample".into(),
+fn scope() -> TelemetryQueryScope {
+    TelemetryQueryScope {
+        target: None,
+        release: None,
         authority: authority(),
-        contract_digest: digest(b"contract"),
-        sources: vec![EvidenceSourceSelector {
+
+        source: Some(EvidenceSourceSelector {
             signal: EvidenceSignal::Log,
             instrumentation_scope: "worker".to_owned(),
             signal_name: "worker.latency".to_owned(),
             metric_kind: None,
             metric_unit: None,
             parent_span_name: None,
-        }],
+        }),
     }
 }
 
@@ -882,18 +791,13 @@ fn observation(key: &str, observed_at_unix_nano: u64, value: i64) -> EvidenceObs
         logical_source_id: digest(format!("logical:{key}").as_bytes()),
         content_digest: digest(&payload),
         authority: authority(),
-        source: SourceKey {
-            signal: EvidenceSignal::Log,
-            instrumentation_scope: "worker".to_owned(),
-            signal_name: "worker.latency".to_owned(),
-            metric_kind: None,
-            metric_unit: None,
-            parent_span_name: None,
-        },
+        source: scope().source.unwrap(),
         observed_at_unix_nano,
         observed_time_source: "timeUnixNano".to_owned(),
         protocol_kind: None,
         decision_id: None,
+        contract_name: Some("sample".into()),
+        service_version: None,
         contract_digest: Some(digest(b"contract")),
         payload_json: payload,
         versions: versions(),
@@ -916,6 +820,15 @@ fn authority() -> AuthorityScope {
 }
 
 #[allow(dead_code)]
+async fn connect_reader(url: &str) -> Result<SqliteEvidenceAnalysisStore, EvidenceStoreError> {
+    SqliteEvidenceAnalysisStore::connect(
+        url,
+        authority(),
+        vec![SourceGrant::Legacy(scope().source.unwrap())],
+    )
+    .await
+}
+
 fn fixed_time() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-10-02T00:00:00Z")
         .expect("fixed time")

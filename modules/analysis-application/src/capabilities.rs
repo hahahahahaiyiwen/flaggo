@@ -1,3 +1,6 @@
+use flaggo_evidence_store::telemetry::{
+    RESULT_FORMAT, ReadError, TelemetryAnalysisStore, TelemetryQueryScope,
+};
 use std::{num::NonZeroU32, sync::Arc};
 
 use async_trait::async_trait;
@@ -11,9 +14,8 @@ use flaggo_analysis_workspace::{
     ExecutionRequest, ExecutionState, WorkspaceFileSystem, WorkspaceLease, sha256_digest,
 };
 use flaggo_evidence_store::{
-    AuthorityScope, EVIDENCE_RESULT_FORMAT, EVIDENCE_VALUE_FORMAT, EvidenceAnalysisStore,
-    EvidenceQueryLimits, EvidenceQueryRequest, EvidenceQueryScope, EvidenceSignal,
-    EvidenceSourceSelector, EvidenceStoreError,
+    AuthorityScope, EVIDENCE_VALUE_FORMAT, EvidenceQueryLimits, EvidenceQueryRequest,
+    EvidenceStoreError,
 };
 use serde_json::{Value, json};
 use tracing::Instrument as _;
@@ -27,7 +29,7 @@ const QUERY_HISTORY_PATH: &str = "queries/history.jsonl";
 
 pub struct CapabilityFactory {
     contract_service: Arc<dyn ContractService>,
-    evidence_store: Arc<dyn EvidenceAnalysisStore>,
+    evidence_store: Arc<dyn TelemetryAnalysisStore>,
     query_limits: EvidenceQueryLimits,
     clock: Arc<dyn Clock>,
     execution: Arc<dyn ExecutionProvider>,
@@ -37,7 +39,7 @@ impl CapabilityFactory {
     #[must_use]
     pub fn new(
         contract_service: Arc<dyn ContractService>,
-        evidence_store: Arc<dyn EvidenceAnalysisStore>,
+        evidence_store: Arc<dyn TelemetryAnalysisStore>,
         query_limits: EvidenceQueryLimits,
         clock: Arc<dyn Clock>,
         execution: Arc<dyn ExecutionProvider>,
@@ -82,8 +84,8 @@ struct ApplicationAnalysisTools {
     contract: AnalysisContract,
     workspace: Arc<dyn WorkspaceLease>,
     contract_service: Arc<dyn ContractService>,
-    evidence_store: Arc<dyn EvidenceAnalysisStore>,
-    scope: EvidenceQueryScope,
+    evidence_store: Arc<dyn TelemetryAnalysisStore>,
+    scope: TelemetryQueryScope,
     query_limits: EvidenceQueryLimits,
     clock: Arc<dyn Clock>,
     yield_signal: Arc<YieldSignal>,
@@ -102,17 +104,17 @@ impl AnalysisTools for ApplicationAnalysisTools {
             ActionObservation::start(&self.context, ActionKind::EvidenceDescribe, &self.parent);
         let result = async {
         self.ensure_not_yielding()?;
+        let discovery = self.evidence_store.discover(&self.scope, self.query_limits).await.map_err(evidence_error)?;
         Ok(json!({
             "queryCapabilities": self.evidence_store.query_capabilities(),
-            "contractName": self.contract.name,
-            "contractDigest": self.contract.contract_digest,
-            "authority": self.contract.authority,
-            "sources": self.contract.evidence_sources,
+            "authority": self.scope.authority,
+            "sources": discovery.sources,
+            "sourcesTruncated": discovery.truncated,
             "builtInSources": [{
                 "kind": "log",
                 "scope": DECISION_OBSERVATION_SCOPE,
                 "name": DECISION_OBSERVATION_NAME,
-                "exactContractDigest": true,
+                "exactTargetPerReceipt": true,
                 "attributes": [
                     "flaggo.decision.id",
                     "flaggo.contract.name",
@@ -123,14 +125,14 @@ impl AnalysisTools for ApplicationAnalysisTools {
                     "flaggo.evaluation.source",
                     "flaggo.evaluation.rule",
                     "flaggo.request.correlation_id",
-                    "flaggo.correlation.*"
+                    "flaggo.input.attributes.json"
                 ],
                 "limitations": [
                     "The active executable content is not included; only its digest is recorded.",
-                    "Decision inputs are present only when explicitly emitted as correlation attributes."
+                    "Missing service versions and targets are unknown."
                 ],
                 "temporalSemantics": [
-                    "flaggo.correlation.* values describe decision-time inputs, not outcomes.",
+                    "flaggo.input.attributes.json describes decision-time inputs, not outcomes.",
                     "Use observed_at_unix_nano and metric data-point times to identify evidence recorded after a decision.",
                     "Do not treat a pre-decision observation window as an outcome caused by that decision.",
                     "Metric observations may be cumulative OTLP snapshots. Repeated cumulative data points are not independent events; use the latest point or changes between points for each correlated population."
@@ -182,12 +184,13 @@ impl AnalysisTools for ApplicationAnalysisTools {
             let query_started_at = self.clock.now();
             let query_id = uuid::Uuid::new_v4().to_string();
             let capabilities = self.evidence_store.query_capabilities();
-            let result = if capabilities.result_format != EVIDENCE_RESULT_FORMAT
+            let result = if capabilities.result_format != RESULT_FORMAT
                 || capabilities.value_format != EVIDENCE_VALUE_FORMAT
             {
                 Err(EvidenceStoreError::InvalidQuery(
                     "unsupported evidence result/value capability; no legacy fallback".to_owned(),
-                ))
+                )
+                .into())
             } else {
                 self.evidence_store
                     .query(
@@ -209,7 +212,8 @@ impl AnalysisTools for ApplicationAnalysisTools {
                             Err(EvidenceStoreError::CorruptData(
                                 "query response profile does not match the selected capability"
                                     .to_owned(),
-                            ))
+                            )
+                            .into())
                         }
                     })
             };
@@ -248,11 +252,10 @@ impl AnalysisTools for ApplicationAnalysisTools {
             self.ensure_not_yielding()?;
             let result_path = format!("queries/{query_id}.json");
             let content = serde_json::to_string(&json!({
-                "resultFormat": EVIDENCE_RESULT_FORMAT,
+                "resultFormat": RESULT_FORMAT,
                 "valueFormat": EVIDENCE_VALUE_FORMAT,
                 "profile": result.profile,
                 "queryId": query_id,
-                "contractDigest": self.context.contract.digest,
                 "scope": self.scope,
                 "limits": {
                     "maxRows": row_limit.get(),
@@ -275,7 +278,7 @@ impl AnalysisTools for ApplicationAnalysisTools {
                 .write_text(&format!("/workspace/analysis/{result_path}"), &content)
                 .await?;
             let metadata = json!({
-                "resultFormat": EVIDENCE_RESULT_FORMAT,
+                "resultFormat": RESULT_FORMAT,
                 "valueFormat": EVIDENCE_VALUE_FORMAT,
                 "profile": result.profile,
                 "scope": self.scope,
@@ -474,60 +477,18 @@ impl ApplicationAnalysisTools {
     }
 }
 
-fn evidence_scope(contract: &AnalysisContract) -> Result<EvidenceQueryScope, AnalysisError> {
+fn evidence_scope(contract: &AnalysisContract) -> Result<TelemetryQueryScope, AnalysisError> {
     let authority = AuthorityScope::new(
         contract.authority.tenant.clone(),
         contract.authority.application.clone(),
         contract.authority.environment.clone(),
     )
     .map_err(evidence_error)?;
-    let mut sources = Vec::with_capacity(contract.evidence_sources.len() + 1);
-    for source in &contract.evidence_sources {
-        let signal = match source.kind.as_str() {
-            "log" => EvidenceSignal::Log,
-            "metric" => EvidenceSignal::Metric,
-            "span" => EvidenceSignal::Span,
-            "spanEvent" => EvidenceSignal::SpanEvent,
-            kind => {
-                return Err(AnalysisError::Evidence(format!(
-                    "unsupported evidence signal kind '{kind}'"
-                )));
-            }
-        };
-        sources.push(EvidenceSourceSelector {
-            signal,
-            instrumentation_scope: source.scope.clone(),
-            signal_name: source.name.clone(),
-            metric_kind: source.metric_kind.clone(),
-            metric_unit: source.unit.clone(),
-            parent_span_name: source.span_name.clone(),
-        });
-    }
-    if sources.is_empty() {
-        return Err(AnalysisError::Evidence(
-            "analysis contract has no evidence sources".to_owned(),
-        ));
-    }
-    let decision_observation_is_declared = contract.evidence_sources.iter().any(|source| {
-        source.kind == "log"
-            && source.scope == DECISION_OBSERVATION_SCOPE
-            && source.name == DECISION_OBSERVATION_NAME
-    });
-    if !decision_observation_is_declared {
-        sources.push(EvidenceSourceSelector {
-            signal: EvidenceSignal::Log,
-            instrumentation_scope: DECISION_OBSERVATION_SCOPE.to_owned(),
-            signal_name: DECISION_OBSERVATION_NAME.to_owned(),
-            metric_kind: None,
-            metric_unit: None,
-            parent_span_name: None,
-        });
-    }
-    Ok(EvidenceQueryScope {
-        contract_name: contract.name.clone(),
+    Ok(TelemetryQueryScope {
         authority,
-        contract_digest: contract.contract_digest.clone(),
-        sources,
+        source: None,
+        target: None,
+        release: None,
     })
 }
 
@@ -535,7 +496,10 @@ fn evidence_error(error: impl std::fmt::Display) -> AnalysisError {
     AnalysisError::Evidence(error.to_string())
 }
 
-fn evidence_query_failure(error: &EvidenceStoreError) -> (ActionOutcome, FailureCategory) {
+fn evidence_query_failure(error: &ReadError) -> (ActionOutcome, FailureCategory) {
+    let ReadError::Store(error) = error else {
+        return (ActionOutcome::Failed, FailureCategory::Validation);
+    };
     match error {
         EvidenceStoreError::ProjectionConflict => {
             (ActionOutcome::Failed, FailureCategory::Conflict)
@@ -560,6 +524,9 @@ fn evidence_query_failure(error: &EvidenceStoreError) -> (ActionOutcome, Failure
 #[cfg(test)]
 mod tests {
     use flaggo_analysis_execution::local::{LocalPythonExecution, PythonConfig};
+    use flaggo_evidence_store::telemetry::{
+        Discovery, ExactTarget, SourceGrant, TelemetryProjectionStore,
+    };
     use std::{
         num::NonZeroU32,
         sync::{Arc, Mutex},
@@ -591,7 +558,7 @@ mod tests {
     }
 
     struct FakeEvidenceStore {
-        requests: Mutex<Vec<(EvidenceQueryScope, EvidenceQueryRequest)>>,
+        requests: Mutex<Vec<(TelemetryQueryScope, EvidenceQueryRequest)>>,
         behavior: QueryBehavior,
     }
 
@@ -605,27 +572,47 @@ mod tests {
     }
 
     #[async_trait]
-    impl EvidenceAnalysisStore for FakeEvidenceStore {
+    impl TelemetryAnalysisStore for FakeEvidenceStore {
+        async fn discover(
+            &self,
+            _: &TelemetryQueryScope,
+            _: EvidenceQueryLimits,
+        ) -> Result<Discovery, ReadError> {
+            Ok(Discovery {
+                sources: vec![],
+                truncated: false,
+            })
+        }
+
+        async fn last_seen_unix_nano(
+            &self,
+            _: &AuthorityScope,
+            _: &ExactTarget,
+            _: EvidenceQueryLimits,
+        ) -> Result<Option<u64>, ReadError> {
+            unreachable!()
+        }
+
         fn query_capabilities(&self) -> EvidenceQueryCapabilities {
             SQLITE_EVIDENCE_QUERY_CAPABILITIES
         }
 
         async fn query(
             &self,
-            scope: &EvidenceQueryScope,
+            scope: &TelemetryQueryScope,
             request: EvidenceQueryRequest,
-        ) -> Result<EvidenceQueryResult, EvidenceStoreError> {
+        ) -> Result<EvidenceQueryResult, ReadError> {
             let limit = request.limits.max_rows.get();
             self.requests
                 .lock()
                 .expect("request lock")
                 .push((scope.clone(), request));
             match self.behavior {
-                QueryBehavior::Timeout => return Err(EvidenceStoreError::QueryLimit("time")),
+                QueryBehavior::Timeout => return Err(EvidenceStoreError::QueryLimit("time").into()),
                 QueryBehavior::Invalid => {
-                    return Err(EvidenceStoreError::InvalidQuery(
-                        "private SQL token".to_owned(),
-                    ));
+                    return Err(
+                        EvidenceStoreError::InvalidQuery("private SQL token".to_owned()).into(),
+                    );
                 }
                 QueryBehavior::Pending => std::future::pending::<()>().await,
                 QueryBehavior::Success | QueryBehavior::Rows(_) => {}
@@ -836,7 +823,7 @@ mod tests {
             DECISION_OBSERVATION_NAME
         );
         assert_eq!(
-            description["builtInSources"][0]["exactContractDigest"],
+            description["builtInSources"][0]["exactTargetPerReceipt"],
             true
         );
         assert_eq!(description["queryCapabilities"]["dialect"], "sqlite");
@@ -880,8 +867,9 @@ mod tests {
             .await
             .unwrap();
         let saved: Value = serde_json::from_str(&saved).unwrap();
-        assert_eq!(saved["resultFormat"], "flaggo.evidence.query-result/v2");
-        assert_eq!(saved["scope"]["contractName"], "checkout.delay");
+        assert_eq!(saved["resultFormat"], "flaggo.telemetry.query-result/v1");
+        assert_eq!(saved["scope"], json!({"authority": contract.authority}));
+        assert!(saved.get("contractDigest").is_none());
         assert_eq!(
             saved["rows"][0]["count"],
             json!({"kind":"int64","value":"3"})
@@ -938,18 +926,6 @@ mod tests {
             let requests = evidence.requests.lock().expect("request lock");
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0].0.authority.tenant, "local");
-            assert_eq!(requests[0].0.contract_digest, contract.contract_digest);
-            assert_eq!(requests[0].0.sources.len(), 2);
-            let decision_source = requests[0]
-                .0
-                .sources
-                .iter()
-                .find(|source| {
-                    source.instrumentation_scope == DECISION_OBSERVATION_SCOPE
-                        && source.signal_name == DECISION_OBSERVATION_NAME
-                })
-                .expect("built-in decision source");
-            assert!(matches!(&decision_source.signal, EvidenceSignal::Log));
         }
 
         let rules = json!([{
@@ -1498,8 +1474,9 @@ print(json.dumps({"venv": sys.prefix != sys.base_prefix,
     async fn real_sqlite_to_python_artifacts_survive_workspace_restart_without_replay() {
         use flaggo_evidence_store::{
             AuthorityScope, EvidenceMaterializationCommit, EvidenceObservation,
-            EvidenceObservationWrite, EvidenceStore, ForwardMaterializationKey,
-            MaterializerVersions, SourceKey, SqliteEvidenceAnalysisStore, SqliteEvidenceStore,
+            EvidenceObservationWrite, EvidenceSignal, EvidenceSourceSelector,
+            ForwardMaterializationKey, MaterializerVersions, SqliteEvidenceAnalysisStore,
+            SqliteEvidenceStore,
         };
 
         let directory = tempfile::tempdir().unwrap();
@@ -1513,9 +1490,22 @@ print(json.dumps({"venv": sys.prefix != sys.base_prefix,
         );
         let writer = SqliteEvidenceStore::connect(&database_url).await.unwrap();
         let reader = Arc::new(
-            SqliteEvidenceAnalysisStore::connect(&database_url)
-                .await
-                .unwrap(),
+            SqliteEvidenceAnalysisStore::connect(
+                &database_url,
+                AuthorityScope::new("local".into(), "checkout".into(), "test".into()).unwrap(),
+                vec![SourceGrant::Legacy(
+                    flaggo_evidence_store::EvidenceSourceSelector {
+                        signal: EvidenceSignal::Metric,
+                        instrumentation_scope: "checkout".into(),
+                        signal_name: "request.duration".into(),
+                        metric_kind: Some("histogram".into()),
+                        metric_unit: Some("ms".into()),
+                        parent_span_name: None,
+                    },
+                )],
+            )
+            .await
+            .unwrap(),
         );
         let accepted_at = Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).single().unwrap();
         let now = accepted_at + chrono::Duration::hours(2);
@@ -1660,6 +1650,7 @@ print(json.dumps({"venv": sys.prefix != sys.base_prefix,
             .commit(
                 writer.replace_projection_claim(None).await.unwrap(),
                 None,
+                chrono::Utc::now(),
                 EvidenceMaterializationCommit {
                     key: ForwardMaterializationKey {
                         versions: versions.clone(),
@@ -1677,7 +1668,7 @@ print(json.dumps({"venv": sys.prefix != sys.base_prefix,
                                 application: "checkout".to_owned(),
                                 environment: "test".to_owned(),
                             },
-                            source: SourceKey {
+                            source: EvidenceSourceSelector {
                                 signal: EvidenceSignal::Metric,
                                 instrumentation_scope: "checkout".to_owned(),
                                 signal_name: "request.duration".to_owned(),
@@ -1689,7 +1680,9 @@ print(json.dumps({"venv": sys.prefix != sys.base_prefix,
                             observed_time_source: "timeUnixNano".to_owned(),
                             protocol_kind: None,
                             decision_id: None,
-                            contract_digest: Some(contract.contract_digest.clone()),
+                            service_version: None,
+                            contract_name: None,
+                            contract_digest: None,
                             payload_json: b"{}".to_vec(),
                             versions,
                         },

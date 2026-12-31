@@ -25,7 +25,7 @@ nor the latest version by name determines permission to write.
 | Analysis -> Contract Service / Contract Store | Discover current learning contracts by name | For the application, discover accessible accepted versions and read exact definitions and serving identities, including older versions. | Retry failed reads. An unavailable or denied target cannot be replaced by the latest digest. | #111 management catalog and exact-version schemas |
 | Application + SDK -> Decision Service | Exact evaluation; scalar receipt attributes | Runtime unchanged. After success the SDK logs the original application inputs, result, evaluation and exact identities once. Application owns use and outcomes. | Reuse serialized input on retry; never infer application from receipt. | Runtime v4 and [receipt v2](schemas/telemetry-events-v2.schema.json) |
 | Exporter -> OTLP Ingestion / raw inbox | Authorized, durable whole-batch append | Push ordinary signals and receipts through the application pipeline. Preserve Resource context, source permissions and inbox time. No backend reads. | Denied batch writes nothing. Lost acknowledgement can cause another append; not exactly once. | [OTLP mapping](otel/README.md#staged-application-telemetry) and [forwarded batch](fixtures/telemetry-v2/forwarded-logs.json) |
-| Evidence Materializer -> Evidence Store | Ordinary signals require catalog routes | Project authorized signals and receipts with origin, time and available release context. Commit observations, provenance and checkpoint together without contract routes. | Reject invalid bindings; diagnose malformed receipts. Replay cannot advance activity for a duplicate. Resume from committed checkpoint. | [Worker contracts](../modules/evidence-store/src/telemetry.rs) and [projection semantics](../modules/evidence-store/README.md#staged-application-telemetry) |
+| Evidence Materializer -> Evidence Store | Ordinary signals require catalog routes | Project authorized signals and receipts with origin, time and available release context. Commit observations, provenance and checkpoint together without contract routes. | Reject invalid bindings; diagnose malformed receipts. Replay cannot advance activity for a duplicate. Resume from committed checkpoint. | [Worker contracts](../modules/evidence-store/src/telemetry.rs) and [projection semantics](../modules/evidence-store/README.md#application-telemetry) |
 | Analysis -> Evidence Store | Query requires one contract and declared sources | Discover signals, recent version activity and bounded observations by application. Exact version is a filter, not a prerequisite. Preserve producer restrictions. | Denial or read failure is not an empty result. Retry transient failures; expose truncation and missing attribution. | [Query result](schemas/telemetry-query-result-v1.schema.json) and [two-release vectors](fixtures/telemetry-v2/application.json) |
 | Coordinator -> workspace provider | Claim by decision name; cycle pinned to one digest | Claim by application. Persist one open run, bounded attempts, observations, objective revisions and handoffs across catalog changes. | Busy claim defers work. Resume with a fresh claim; stale writers cannot publish. | [Run identities](../modules/analysis-domain/src/runs.rs) and [lease and recovery](../modules/analysis-workspace/src/runs.rs) |
 | Coordinator -> analyst and tools | Analyze one learning definition | Start a fresh session per run. Supply application context and prior knowledge. Assess, request a bounded wait or conclude; propose only for an explicit target. | Preserve committed work across all run endings. Never replay uncertain execution as a new grant. | [Scheduling and admission](../modules/analysis-application/src/runs.rs) and [analyst tools](../modules/analysis-agent/src/adaptive.rs) |
@@ -121,10 +121,9 @@ receipt is not an exactly-once token. See the [OTLP exchanges](fixtures/otlp/).
 ## Evidence Materializer
 
 The worker reads forward after one global checkpoint. It rechecks the persisted
-authorization envelope, decodes signal items, recognizes the built-in SDK receipt
-without a catalog route, and selects ordinary signals by declared authority and
-source in the compiled current catalog. Unmatched ordinary signals produce no
-observation. A missing or mismatched authorization envelope yields a diagnostic,
+authorization envelope, decodes signal items, validates SDK v2 receipts and
+projects supported ordinary signals without a contract catalog.
+A missing or mismatched authorization envelope yields a diagnostic,
 not observations. The worker owns projection, not raw retention or evidence interpretation.
 
 **One batch, from read to commit.** Field names below refer to the
@@ -134,12 +133,12 @@ and [worker call site](../modules/evidence-materialization/src/materializer.rs).
 | Stage | Logical fields and meaning |
 | --- | --- |
 | Read `RawOtlpInboxBatch` | `inbox_batch_id`, `received_at`; `signal`, `wire_encoding`, `media_type`, `transport_compression`, `otlp_profile_version`; decompressed `payload`, `payload_length`, `payload_sha256`; `authorization` (profile, producer, scopes; absent only for migrated unverified batches). |
-| Supply context and preconditions | The [projector](../modules/evidence-materialization/src/projector.rs) takes the batch, compiled catalog and `MaterializerVersions` (`materializer`, `decoder`, `identity`, `projection`, `routing`). The worker passes `ProjectionClaim { epoch }` and `expected_checkpoint: Option<u64>` separately to `commit`; neither is a field on the input batch. The catalog ETag is refresh metadata, not evidence identity. |
-| Propose `EvidenceMaterializationCommit` | `key.versions`, `inbox_batch_id`, `observations[]`, `diagnostics[]`. Each observation write pairs `candidate_ordinal` with an observation: `observation_id`, `logical_source_id`, `content_digest`, `authority`, `source`, `observed_at_unix_nano`, `observed_time_source`, `payload_json`, `versions`, and optional `protocol_kind`, `decision_id`, `contract_digest`. `source` holds signal, instrumentation scope, signal name and signal-specific metric kind/unit or parent span name. Each diagnostic has `diagnostic_id`, `inbox_batch_id`, optional `candidate_ordinal`, `code`, `message` and optional `detail_json`. These are proposed writes, not counts. |
+| Supply context and preconditions | The [projector](../modules/evidence-materialization/src/projector.rs) takes the batch and `MaterializerVersions`. The worker passes `ProjectionClaim { epoch }`, `expected_checkpoint` and trusted batch `received_at` separately to `commit`. |
+| Propose `EvidenceMaterializationCommit` | `key.versions`, `inbox_batch_id`, `observations[]`, `diagnostics[]`. Each observation write pairs `candidate_ordinal` with an observation: `observation_id`, `logical_source_id`, `content_digest`, `authority`, `origin`, `source`, `observed_at_unix_nano`, `observed_time_source`, `payload_json`, `versions`, and optional `protocol_kind`, `decision_id`, `contract_name`, `contract_digest`, `service_version`. `source` holds signal, instrumentation scope, signal name and signal-specific metric kind/unit or parent span name. Each diagnostic has `diagnostic_id`, `inbox_batch_id`, optional `candidate_ordinal`, `code`, `message` and optional `detail_json`. These are proposed writes, not counts. |
 | Receive `EvidenceStoreCommitResult` | `already_checkpointed`, `observations_created`, `duplicate_observations`, `provenance_created`, `diagnostics_created`, `conflicts_created`. In one transaction the store checks the epoch, resolves writes and advances the checkpoint to `inbox_batch_id`, even for an empty projection. With valid ownership an already covered batch is a no-op; a stale epoch, or a mismatched previous checkpoint for a new batch, fails with `ProjectionConflict` and no writes. |
 
 **Example:** suppose checkpoint 40, batch 41 contains one valid
-[`@flaggo/sdk` receipt](fixtures/otlp/01-logs-json.json) and its logical source is new.
+[`@flaggo/sdk` receipt](schemas/telemetry-events-v2.schema.json) and its logical source is new.
 The worker proposes one observation (`protocol_kind = "decision.received"`, emitted
 decision ID and contract digest), no diagnostics. Commit creates one observation
 and its first provenance and advances to 41. If the identical export arrives as
@@ -154,11 +153,11 @@ and [identity/conflict cases](../modules/core-conformance/src/evidence_policy.rs
 
 ## Async Analysis
 
-The coordinator discovers current learning contracts and queries **materialized**
-evidence with trusted scope, contract and declared-source constraints. Queries are
+The analysis tools discover and query **materialized** telemetry under trusted
+application, source and restricted producer grants. Queries are
 live scoped reads, not a cycle-wide snapshot; saved datasets and the sealed manifest
-record what the analysis actually used. See the [query result schema](schemas/evidence-query-result-v2.schema.json)
-and [fixture](fixtures/evidence-query-result-v2.json). The workspace owns run records
+record what the analysis actually used. See the [query result schema](schemas/telemetry-query-result-v1.schema.json)
+and [fixture](fixtures/telemetry-v2/saved-result.json). The workspace owns run records
 and artifacts. A claim binds scoped resource, workspace ID, attempt ID and epoch.
 Only the live owner may mutate the cycle; recovery uses a fresh claim, not the
 previous agent's authority.

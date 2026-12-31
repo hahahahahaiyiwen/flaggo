@@ -2,15 +2,15 @@ use std::num::{NonZeroU16, NonZeroU64};
 
 use chrono::{DateTime, Utc};
 use flaggo_evidence_store::{
-    EvidenceStore, EvidenceStoreCommitResult, EvidenceStoreError, EvidenceStoreHealth,
-    MaterializerVersions, ProjectionClaim, StoredContractCatalog,
+    EvidenceStoreCommitResult, EvidenceStoreError, EvidenceStoreHealth, MaterializerVersions,
+    ProjectionClaim, telemetry::TelemetryProjectionStore,
 };
 use flaggo_raw_otlp_inbox::{InboxBatchId, RawOtlpInbox, RawOtlpInboxError};
 use thiserror::Error;
 
 use crate::{
-    CompiledContractCatalog, DECODER_VERSION, IDENTITY_VERSION, MATERIALIZER_VERSION,
-    PROJECTION_VERSION, ROUTING_VERSION, projector::project_batch,
+    DECODER_VERSION, IDENTITY_VERSION, MATERIALIZER_VERSION, PROJECTION_VERSION, ROUTING_VERSION,
+    projector::project_batch,
 };
 
 pub struct EvidenceMaterializer<I, S> {
@@ -24,7 +24,7 @@ pub struct EvidenceMaterializer<I, S> {
 impl<I, S> EvidenceMaterializer<I, S>
 where
     I: RawOtlpInbox,
-    S: EvidenceStore,
+    S: TelemetryProjectionStore,
 {
     pub async fn new(
         inbox: I,
@@ -48,29 +48,7 @@ where
         })
     }
 
-    pub async fn activate_catalog(
-        &self,
-        next: &CompiledContractCatalog,
-        etag: String,
-        fetched_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), MaterializerError> {
-        self.store
-            .save_catalog(
-                self.claim,
-                StoredContractCatalog {
-                    etag,
-                    payload: next.payload().to_vec(),
-                    fetched_at,
-                },
-            )
-            .await?;
-        Ok(())
-    }
-
-    pub async fn run_once(
-        &self,
-        catalog: &CompiledContractCatalog,
-    ) -> Result<MaterializerRunResult, MaterializerError> {
+    pub async fn run_once(&self) -> Result<MaterializerRunResult, MaterializerError> {
         let mut checkpoint = self.store.forward_checkpoint().await?;
         let after = checkpoint.and_then(NonZeroU64::new).map(InboxBatchId::new);
         let batches = self.inbox.read_after(after, self.read_limit).await?;
@@ -79,15 +57,22 @@ where
             ..MaterializerRunResult::default()
         };
         for batch in batches {
-            let commit = project_batch(&batch, catalog, &self.versions);
+            let commit = project_batch(&batch, &self.versions);
             let batch_id = commit.inbox_batch_id;
-            result.add_commit(self.store.commit(self.claim, checkpoint, commit).await?);
+            result.add_commit(
+                self.store
+                    .commit(self.claim, checkpoint, batch.received_at, commit)
+                    .await?,
+            );
             checkpoint = Some(batch_id);
         }
         Ok(result)
     }
 
-    pub async fn inspect(&self) -> Result<MaterializerHealth, MaterializerError> {
+    pub async fn inspect(&self) -> Result<MaterializerHealth, MaterializerError>
+    where
+        S: flaggo_evidence_store::EvidenceStore,
+    {
         let checkpoint_batch_id = self.store.forward_checkpoint().await?;
         let after = checkpoint_batch_id
             .and_then(NonZeroU64::new)

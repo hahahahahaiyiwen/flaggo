@@ -1,16 +1,14 @@
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{AuthorityScope, EvidenceSignal, EvidenceStoreError, EvidenceValue};
+use crate::{EvidenceSignal, EvidenceValue};
 
-pub const EVIDENCE_RESULT_FORMAT: &str = "flaggo.evidence.query-result/v2";
 pub const EVIDENCE_VALUE_FORMAT: &str = "flaggo.evidence.value/v1";
 pub const PYTHON_EVIDENCE_DECODER: &str = include_str!("../python/flaggo_evidence.py");
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvidenceSourceSelector {
     pub signal: EvidenceSignal,
     pub instrumentation_scope: String,
@@ -18,15 +16,6 @@ pub struct EvidenceSourceSelector {
     pub metric_kind: Option<String>,
     pub metric_unit: Option<String>,
     pub parent_span_name: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EvidenceQueryScope {
-    pub authority: AuthorityScope,
-    pub contract_name: String,
-    pub contract_digest: String,
-    pub sources: Vec<EvidenceSourceSelector>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,16 +98,4 @@ pub struct EvidenceQueryCapabilities {
     pub features: &'static [&'static str],
     pub functions: &'static [&'static str],
     pub semantics: &'static [&'static str],
-}
-
-#[async_trait]
-pub trait EvidenceAnalysisStore: Send + Sync {
-    fn query_capabilities(&self) -> EvidenceQueryCapabilities;
-
-    /// Query currently committed evidence in the authorized scope, without a cycle watermark.
-    async fn query(
-        &self,
-        scope: &EvidenceQueryScope,
-        request: EvidenceQueryRequest,
-    ) -> Result<EvidenceQueryResult, EvidenceStoreError>;
 }

@@ -89,7 +89,6 @@ async fn persisted_tetris_evidence_is_semantically_correct() {
         .await
         .expect("Tetris observations");
 
-    assert!(health.has_cached_catalog);
     assert_eq!(
         health.observation_count,
         u64::try_from(observations.len()).expect("observation count fits u64")
@@ -145,8 +144,12 @@ async fn persisted_tetris_evidence_is_semantically_correct() {
                     "one SDK receipt per prospective exposure"
                 );
             }
-            None => {
+            None if observation.source.instrumentation_scope == "tetris.experience" => {
                 assert_metric_observation(&observation, &payload, &mut windows);
+            }
+            None => {
+                assert!(observation.decision_id.is_none());
+                assert!(observation.contract_digest.is_none());
             }
             Some(other) => panic!("unexpected protocol observation '{other}'"),
         }
@@ -323,17 +326,15 @@ fn assert_protocol_observation(
         "/signal/payload/attributes",
         "flaggo.evaluation.rule",
     ));
+    let inputs: Value = serde_json::from_str(&string_attribute(
+        payload,
+        "/signal/payload/attributes",
+        "flaggo.input.attributes.json",
+    ))
+    .expect("decision input snapshot");
     DecisionReceipt {
-        session_id: string_attribute(
-            payload,
-            "/signal/payload/attributes",
-            "flaggo.correlation.session_id",
-        ),
-        exposure_id: string_attribute(
-            payload,
-            "/signal/payload/attributes",
-            "flaggo.correlation.exposure_id",
-        ),
+        session_id: inputs["session_id"].as_str().expect("session ID").into(),
+        exposure_id: inputs["exposure_id"].as_str().expect("exposure ID").into(),
         interval_ms: string_attribute(payload, "/signal/payload/attributes", "flaggo.result.json")
             .parse()
             .expect("numeric drop interval"),

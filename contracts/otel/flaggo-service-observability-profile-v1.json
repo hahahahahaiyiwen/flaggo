@@ -108,7 +108,7 @@
         "metrics",
         "traces"
       ],
-      "description": "Forward materialization, catalog refresh, checkpoint, backlog, and freshness."
+      "description": "Forward materialization, checkpoint, backlog, and freshness."
     },
     {
       "name": "flaggo.async-analysis",
@@ -322,7 +322,6 @@
         "contract.validate",
         "decision.evaluate",
         "inbox.retention",
-        "materializer.catalog.refresh",
         "materializer.page",
         "objective.read",
         "objective.replace",
@@ -463,22 +462,6 @@
       "description": "Raw OTLP Inbox payload bytes expired by one retention cycle."
     },
     {
-      "name": "flaggo.materializer.active_route_count",
-      "type": "int64",
-      "cardinality": "unbounded",
-      "classification": "aggregate",
-      "metricDimension": false,
-      "description": "Active evidence-routing entries in the materializer catalog."
-    },
-    {
-      "name": "flaggo.materializer.current_contract_count",
-      "type": "int64",
-      "cardinality": "unbounded",
-      "classification": "aggregate",
-      "metricDimension": false,
-      "description": "Current contracts in the materializer catalog."
-    },
-    {
       "name": "flaggo.materializer.evidence.conflict_count",
       "type": "int64",
       "cardinality": "unbounded",
@@ -493,14 +476,6 @@
       "classification": "aggregate",
       "metricDimension": false,
       "description": "Durable evidence diagnostics observed at a materializer health snapshot."
-    },
-    {
-      "name": "flaggo.materializer.evidence.has_cached_catalog",
-      "type": "boolean",
-      "cardinality": "bounded",
-      "classification": "aggregate",
-      "metricDimension": false,
-      "description": "Whether the evidence store has a durable cached contract catalog."
     },
     {
       "name": "flaggo.materializer.evidence.observation_count",
@@ -629,14 +604,6 @@
       "classification": "aggregate",
       "metricDimension": false,
       "description": "Evidence provenance rows created by one committed materializer page."
-    },
-    {
-      "name": "flaggo.materializer.catalog_retained",
-      "type": "boolean",
-      "cardinality": "bounded",
-      "classification": "aggregate",
-      "metricDimension": false,
-      "description": "Whether a failed catalog refresh retained a prior valid catalog."
     }
   ],
   "spans": [
@@ -984,29 +951,6 @@
         "failure",
         "idle",
         "success"
-      ]
-    },
-    {
-      "name": "flaggo.materializer.catalog.refresh",
-      "kind": "client",
-      "scopes": [
-        "flaggo.evidence-materializer"
-      ],
-      "purpose": "Fetch, validate, and activate one current-contract catalog update.",
-      "requiredAttributes": [
-        "flaggo.operation.name",
-        "flaggo.operation.outcome"
-      ],
-      "conditionalAttributes": [
-        {
-          "name": "flaggo.failure.category",
-          "when": "when-error"
-        }
-      ],
-      "outcomes": [
-        "failure",
-        "success",
-        "unavailable"
       ]
     },
     {
@@ -1379,41 +1323,6 @@
       ],
       "outcomes": [
         "success"
-      ]
-    },
-    {
-      "eventName": "flaggo.materializer.catalog.activated",
-      "minimumSeverity": "info",
-      "scopes": [
-        "flaggo.evidence-materializer"
-      ],
-      "purpose": "Record durable activation of a validated current-contract catalog.",
-      "requiredAttributes": [
-        "flaggo.materializer.active_route_count",
-        "flaggo.materializer.current_contract_count",
-        "flaggo.operation.outcome"
-      ],
-      "conditionalAttributes": [],
-      "outcomes": [
-        "success"
-      ]
-    },
-    {
-      "eventName": "flaggo.materializer.catalog.refresh_failed",
-      "minimumSeverity": "warn",
-      "scopes": [
-        "flaggo.evidence-materializer"
-      ],
-      "purpose": "Record a failed catalog refresh while retaining the last valid catalog.",
-      "requiredAttributes": [
-        "flaggo.failure.category",
-        "flaggo.materializer.catalog_retained",
-        "flaggo.operation.outcome"
-      ],
-      "conditionalAttributes": [],
-      "outcomes": [
-        "failure",
-        "unavailable"
       ]
     },
     {

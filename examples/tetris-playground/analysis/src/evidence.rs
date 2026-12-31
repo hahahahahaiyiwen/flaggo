@@ -140,12 +140,13 @@ pub(crate) fn analyze_evidence(result: &Value) -> Result<EvidenceAnalysis, Analy
             serde_json::from_str(text).map_err(|error| evidence_error(&error.to_string()))?;
         if name == "flaggo.decision.received" {
             let attributes = payload.pointer("/signal/payload/attributes");
-            let Some(session) = string_attribute(attributes, "flaggo.correlation.session_id")
-            else {
-                continue;
-            };
-            let Some(exposure) = string_attribute(attributes, "flaggo.correlation.exposure_id")
-            else {
+            let inputs: Value =
+                serde_json::from_str(required_string(attributes, "flaggo.input.attributes.json")?)
+                    .map_err(|_| evidence_error("invalid decision input snapshot"))?;
+            let (Some(session), Some(exposure)) = (
+                inputs["session_id"].as_str(),
+                inputs["exposure_id"].as_str(),
+            ) else {
                 continue;
             };
             let interval = string_attribute(attributes, "flaggo.result.json")
@@ -542,7 +543,7 @@ mod tests {
                 .write_text(
                     &format!("/workspace/analysis/{path}"),
                     &json!({
-                        "resultFormat": flaggo_evidence_store::EVIDENCE_RESULT_FORMAT,
+                        "resultFormat": flaggo_evidence_store::telemetry::RESULT_FORMAT,
                         "valueFormat": flaggo_evidence_store::EVIDENCE_VALUE_FORMAT,
                         "rows": rows
                     })
@@ -852,7 +853,13 @@ mod tests {
     fn rejects_wrong_applied_result_and_conflicting_reexports() {
         let mut evidence = fixture(false);
         rewrite_payload(&mut evidence["rows"][0], |payload| {
-            payload["signal"]["payload"]["attributes"][2]["value"]["value"] = json!("1000");
+            let result = payload["signal"]["payload"]["attributes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|attribute| attribute["key"] == "flaggo.result.json")
+                .unwrap();
+            result["value"]["value"] = json!("1000");
         });
         assert!(
             analyze_evidence(&evidence)
@@ -973,8 +980,9 @@ mod tests {
                 "flaggo.decision.received",
                 json!({
                     "signal": {"payload": {"attributes": [
-                        attribute("flaggo.correlation.session_id", json!(session)),
-                        attribute("flaggo.correlation.exposure_id", json!(exposure)),
+                        attribute("flaggo.input.attributes.json", json!(json!({
+                            "session_id": session, "exposure_id": exposure
+                        }).to_string())),
                         attribute("flaggo.result.json", json!(interval.to_string()))
                     ]}}
                 }),

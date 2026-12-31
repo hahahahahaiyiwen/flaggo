@@ -44,7 +44,7 @@ is provided. Binary cells are not supported by this revision.
 
 ## Query profile and saved artifacts
 
-The staged [application result](../../../contracts/schemas/telemetry-query-result-v1.schema.json)
+The [application result](../../../contracts/schemas/telemetry-query-result-v1.schema.json)
 uses `flaggo.telemetry.query-result/v1` with the same tagged cells and bounds.
 Its `scope.authority` is mandatory; `scope.source`, `scope.release` and
 `scope.target` are optional narrowing filters. Only `target` carries an exact
@@ -52,26 +52,20 @@ name/digest pair. There is no top-level digest or declared-source list.
 `flaggo_evidence.load_rows` recognizes this explicit format and decodes cells
 only; it neither verifies permissions nor supplies attribution. Read the
 envelope for limits, truncation and provenance. The [sample](../../../contracts/fixtures/telemetry-v2/saved-result.json)
-returns an unknown release as null and reports another matching row. This
-does not change the live adapter's advertised formats.
+returns an unknown release as null and reports another matching row.
 
-The local adapter advertises `flaggo.evidence.sqlite/v1`, the result format
-`flaggo.evidence.query-result/v2` and this scalar format. Requests must select
+The local adapter advertises `flaggo.telemetry.sqlite/v1`, the result format
+`flaggo.telemetry.query-result/v1` and this scalar format. Requests must select
 the advertised profile explicitly. Unsupported profiles fail; Async Analysis
 also rejects incompatible result/value formats and mismatched response profiles.
 There is no arbitrary-SQL translation or legacy fallback.
 
-[`evidence-query-result-v2.schema.json`](../../../contracts/schemas/evidence-query-result-v2.schema.json)
-defines saved results: query identity, normalized SQL, explicit authorized
-authority/source/exact-contract scope, configured bounds, start/completion times,
+Saved results include query identity, normalized SQL, application scope and
+optional filters, configured bounds, start/completion times,
 live-read consistency, ordered column metadata, cells and truncation. Returned
 metadata and the persisted query-history entry carry the SHA-256 digest of the
 exact saved bytes. The file does not recursively contain its own digest.
 Failed-query history records the same profile/scope/limits and failure.
-
-V2 requires `scope.contractName` alongside the digest. Historical v1 results
-remain readable with their original schema; readers do not infer a contract
-name or reclassify their evidence. Both versions use the same v1 scalar cells.
 
 `providerType` is diagnostic provider metadata. `kind` is canonical, and
 `variant` plus unknown (`null`) nullability remain representable for empty

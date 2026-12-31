@@ -1,11 +1,12 @@
+use flaggo_evidence_store::telemetry::TelemetryProjectionStore;
 use std::{num::NonZeroU16, path::Path, time::Duration};
 
 use chrono::{DateTime, Utc};
 use flaggo_evidence_store::{
     AuthorityScope, EvidenceMaterializationCommit, EvidenceObservation, EvidenceObservationWrite,
-    EvidenceSignal, EvidenceStore, EvidenceStoreError, ExistingLogicalObservation,
-    ForwardMaterializationKey, MaterializerVersions, ObservationDisposition, SourceKey,
-    SqliteEvidenceStore, StoredContractCatalog, plan_observation,
+    EvidenceSignal, EvidenceSourceSelector, EvidenceStore, EvidenceStoreError,
+    ExistingLogicalObservation, ForwardMaterializationKey, MaterializerVersions,
+    ObservationDisposition, SqliteEvidenceStore, plan_observation,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, SqliteConnection};
@@ -18,22 +19,11 @@ async fn commits_forward_progress_with_idempotency_and_conflict_rejection() {
         .await
         .expect("SQLite evidence store");
     let claim = store.replace_projection_claim(None).await.unwrap();
-    store
-        .save_catalog(
-            claim,
-            StoredContractCatalog {
-                etag: "\"catalog:opaque\"".to_owned(),
-                payload: br#"{"contracts":[]}"#.to_vec(),
-                fetched_at: fixed_time(),
-            },
-        )
-        .await
-        .expect("save catalog");
     let key = key();
     let first = observation("first", "logical", br#"{"value":1}"#);
 
     let created = store
-        .commit(claim, None, commit(1, &key, first.clone()))
+        .commit(claim, None, fixed_time(), commit(1, &key, first.clone()))
         .await
         .expect("first commit");
     assert_eq!(created.observations_created, 1);
@@ -44,13 +34,13 @@ async fn commits_forward_progress_with_idempotency_and_conflict_rejection() {
     );
 
     let already_checkpointed = store
-        .commit(claim, None, commit(1, &key, first.clone()))
+        .commit(claim, None, fixed_time(), commit(1, &key, first.clone()))
         .await
         .expect("idempotent checkpoint");
     assert!(already_checkpointed.already_checkpointed);
 
     let duplicate = store
-        .commit(claim, Some(1), commit(2, &key, first))
+        .commit(claim, Some(1), fixed_time(), commit(2, &key, first))
         .await
         .expect("duplicate observation");
     assert_eq!(duplicate.observations_created, 0);
@@ -61,6 +51,7 @@ async fn commits_forward_progress_with_idempotency_and_conflict_rejection() {
         .commit(
             claim,
             Some(2),
+            fixed_time(),
             commit(3, &key, observation("second", "logical", br#"{"value":2}"#)),
         )
         .await
@@ -75,7 +66,12 @@ async fn commits_forward_progress_with_idempotency_and_conflict_rejection() {
     let mut routing_changed = observation("first", "logical", br#"{"value":1}"#);
     routing_changed.versions.routing = "2".to_owned();
     let rerouted = store
-        .commit(claim, Some(3), commit(4, &routing_key, routing_changed))
+        .commit(
+            claim,
+            Some(3),
+            fixed_time(),
+            commit(4, &routing_key, routing_changed),
+        )
         .await
         .expect("routing-only version change");
     assert_eq!(rerouted.duplicate_observations, 1);
@@ -86,7 +82,12 @@ async fn commits_forward_progress_with_idempotency_and_conflict_rejection() {
     let mut reprojected = observation("third", "logical", br#"{"value":1}"#);
     reprojected.versions.projection = "3".to_owned();
     let new_projection = store
-        .commit(claim, Some(4), commit(5, &projection_key, reprojected))
+        .commit(
+            claim,
+            Some(4),
+            fixed_time(),
+            commit(5, &projection_key, reprojected),
+        )
         .await
         .expect("new projection version");
     assert_eq!(new_projection.observations_created, 0);
@@ -102,6 +103,7 @@ async fn commits_forward_progress_with_idempotency_and_conflict_rejection() {
         .commit(
             claim,
             Some(5),
+            fixed_time(),
             commit(6, &changed_projection_key, changed_projection),
         )
         .await
@@ -112,7 +114,6 @@ async fn commits_forward_progress_with_idempotency_and_conflict_rejection() {
     assert_eq!(projection_conflict.provenance_created, 0);
 
     let health = store.inspect().await.expect("evidence health");
-    assert!(health.has_cached_catalog);
     assert_eq!(health.observation_count, 1);
     assert_eq!(health.provenance_count, 1);
     assert_eq!(health.conflict_count, 2);
@@ -137,15 +138,6 @@ async fn commits_forward_progress_with_idempotency_and_conflict_rejection() {
     let reopened = SqliteEvidenceStore::connect(&database_url)
         .await
         .expect("reopened evidence store");
-    assert_eq!(
-        reopened
-            .load_catalog()
-            .await
-            .expect("cached catalog")
-            .expect("stored catalog")
-            .etag,
-        "\"catalog:opaque\""
-    );
     assert_eq!(
         reopened.forward_checkpoint().await.expect("checkpoint"),
         Some(6)
@@ -183,6 +175,7 @@ async fn waits_for_a_competing_writer_before_starting_a_commit() {
             .commit(
                 claim,
                 None,
+                fixed_time(),
                 commit(
                     1,
                     &key(),
@@ -216,7 +209,7 @@ async fn shared_policy_matches_stored_conflict_diagnostics_and_first_provenance(
     let claim = store.replace_projection_claim(None).await.unwrap();
     let first = observation("first", "logical", br#"{"value":1}"#);
     store
-        .commit(claim, None, commit(1, &key(), first.clone()))
+        .commit(claim, None, fixed_time(), commit(1, &key(), first.clone()))
         .await
         .unwrap();
     let mut conflicting = commit(
@@ -242,14 +235,17 @@ async fn shared_policy_matches_stored_conflict_diagnostics_and_first_provenance(
         panic!("conflict plan")
     };
     let result = store
-        .commit(claim, Some(1), conflicting.clone())
+        .commit(claim, Some(1), fixed_time(), conflicting.clone())
         .await
         .unwrap();
     assert_eq!(result.conflicts_created, 1);
     assert_eq!(result.diagnostics_created, 1);
     conflicting.inbox_batch_id = 3;
     conflicting.observations[0].candidate_ordinal = 9;
-    let retry = store.commit(claim, Some(2), conflicting).await.unwrap();
+    let retry = store
+        .commit(claim, Some(2), fixed_time(), conflicting)
+        .await
+        .unwrap();
     assert_eq!(retry.conflicts_created, 0);
     assert_eq!(retry.diagnostics_created, 0);
     assert_eq!(retry.provenance_created, 0);
@@ -297,7 +293,7 @@ async fn shared_policy_matches_stored_conflict_diagnostics_and_first_provenance(
     collision.versions.routing = "next".into();
     assert!(matches!(
         store
-            .commit(claim, Some(3), commit(4, &key(), collision))
+            .commit(claim, Some(3), fixed_time(), commit(4, &key(), collision))
             .await,
         Err(EvidenceStoreError::CorruptData(_))
     ));
@@ -334,13 +330,13 @@ async fn rejects_version_two_schema_without_migration() {
         Err(EvidenceStoreError::UnsupportedSchemaVersion {
             component: "evidence-store",
             found: 2,
-            expected: 6
+            expected: 7
         })
     ));
 }
 
 #[tokio::test]
-async fn explicit_fence_migration_preserves_evidence_and_never_reuses_exhausted_epochs() {
+async fn restart_preserves_evidence_and_never_reuses_exhausted_epochs() {
     let directory = tempfile::tempdir().unwrap();
     let url = sqlite_url(&directory.path().join("migration.db"));
     let store = SqliteEvidenceStore::connect(&url).await.unwrap();
@@ -349,6 +345,7 @@ async fn explicit_fence_migration_preserves_evidence_and_never_reuses_exhausted_
         .commit(
             claim,
             None,
+            fixed_time(),
             commit(
                 1,
                 &key(),
@@ -363,20 +360,6 @@ async fn explicit_fence_migration_preserves_evidence_and_never_reuses_exhausted_
         .unwrap();
     store.close().await;
     let mut connection = SqliteConnection::connect(&url).await.unwrap();
-    sqlx::raw_sql("ALTER TABLE evidence_observations DROP COLUMN source_class; ALTER TABLE evidence_observations DROP COLUMN bound_contract_name; DROP TABLE evidence_projection_claim; UPDATE flaggo_schema_versions SET version=4 WHERE component='evidence-store';")
-        .execute(&mut connection).await.unwrap();
-    assert!(matches!(
-        SqliteEvidenceStore::connect(&url).await,
-        Err(EvidenceStoreError::UnsupportedSchemaVersion {
-            found: 4,
-            expected: 6,
-            ..
-        })
-    ));
-    assert!(SqliteEvidenceStore::migrate_v4_to_v5(&url).await.unwrap());
-    assert!(!SqliteEvidenceStore::migrate_v4_to_v5(&url).await.unwrap());
-    assert!(SqliteEvidenceStore::migrate_v5_to_v6(&url).await.unwrap());
-    assert!(!SqliteEvidenceStore::migrate_v5_to_v6(&url).await.unwrap());
     let store = SqliteEvidenceStore::connect(&url).await.unwrap();
     assert_eq!(store.forward_checkpoint().await.unwrap(), Some(1));
     assert_eq!(
@@ -386,7 +369,7 @@ async fn explicit_fence_migration_preserves_evidence_and_never_reuses_exhausted_
             .unwrap(),
         before
     );
-    assert!(store.projection_claim().await.unwrap().is_none());
+    assert_eq!(store.projection_claim().await.unwrap(), Some(claim));
     sqlx::query("UPDATE evidence_projection_claim SET epoch=9223372036854775807 WHERE singleton=1")
         .execute(&mut connection)
         .await
@@ -424,7 +407,7 @@ fn observation(content_key: &str, logical_key: &str, payload: &[u8]) -> Evidence
         logical_source_id: digest(format!("logical:{logical_key}").as_bytes()),
         content_digest: digest(payload),
         authority: authority(),
-        source: SourceKey {
+        source: EvidenceSourceSelector {
             signal: EvidenceSignal::Log,
             instrumentation_scope: "worker".to_owned(),
             signal_name: "worker.latency".to_owned(),
@@ -436,6 +419,8 @@ fn observation(content_key: &str, logical_key: &str, payload: &[u8]) -> Evidence
         observed_time_source: "timeUnixNano".to_owned(),
         protocol_kind: None,
         decision_id: None,
+        contract_name: None,
+        service_version: None,
         contract_digest: None,
         payload_json: payload.to_vec(),
         versions: versions(),

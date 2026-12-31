@@ -53,7 +53,7 @@ Registered domain spans cover:
 - candidate submission and activation;
 - decision evaluation;
 - OTLP inbox append and retention;
-- materializer page processing and catalog refresh; and
+- materializer page processing; and
 - asynchronous analysis cycles and their observed session, evidence, artifact,
   provider and proposal actions.
 

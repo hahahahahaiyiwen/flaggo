@@ -12,28 +12,20 @@ use sqlx::{
 use crate::policy::validate_diagnostic;
 use crate::{
     AuthorityScope, EvidenceDiagnostic, EvidenceMaterializationCommit, EvidenceObservation,
-    EvidenceSignal, EvidenceStore, EvidenceStoreCommitResult, EvidenceStoreError,
-    EvidenceStoreHealth, ExistingLogicalObservation, MaterializerVersions, ObservationDisposition,
-    ProjectionClaim, SourceKey, StoredContractCatalog, StoredEvidenceObservation, plan_observation,
-    validate_catalog, validate_commit, validate_observation, verify_observation_identity,
+    EvidenceSignal, EvidenceSourceSelector, EvidenceStore, EvidenceStoreCommitResult,
+    EvidenceStoreError, EvidenceStoreHealth, ExistingLogicalObservation, MaterializerVersions,
+    ObservationDisposition, ProjectionClaim, StoredEvidenceObservation, plan_observation,
+    validate_commit, validate_observation, verify_observation_identity,
 };
 
 const COMPONENT_NAME: &str = "evidence-store";
-pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 7;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CREATE_SCHEMA_VERSIONS: &str = "
     CREATE TABLE IF NOT EXISTS flaggo_schema_versions (
         component TEXT PRIMARY KEY,
         version INTEGER NOT NULL
-    )
-";
-const CREATE_CATALOG_STATE: &str = "
-    CREATE TABLE IF NOT EXISTS evidence_contract_catalog (
-        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-        etag TEXT NOT NULL,
-        catalog_json BLOB NOT NULL,
-        fetched_at_unix_ms INTEGER NOT NULL
     )
 ";
 const CREATE_CHECKPOINTS: &str = "
@@ -81,7 +73,10 @@ const CREATE_OBSERVATIONS: &str = "
         observed_time_source TEXT NOT NULL,
         protocol_kind TEXT NULL,
         decision_id TEXT NULL,
+        contract_name TEXT NULL,
         contract_digest TEXT NULL,
+        service_version TEXT NULL,
+        first_inbox_unix_nano TEXT NOT NULL,
         source_class TEXT NOT NULL DEFAULT 'legacy-unknown',
         bound_contract_name TEXT NULL,
         payload_json BLOB NOT NULL,
@@ -204,74 +199,6 @@ impl SqliteEvidenceStore {
         self.pool.close().await;
     }
 
-    pub async fn migrate_v4_to_v5(database_url: &str) -> Result<bool, EvidenceStoreError> {
-        Self::migrate(database_url, 4, CREATE_PROJECTION_CLAIM).await
-    }
-
-    pub async fn migrate_v5_to_v6(database_url: &str) -> Result<bool, EvidenceStoreError> {
-        Self::migrate(database_url, 5,
-            "ALTER TABLE evidence_observations ADD COLUMN source_class TEXT NOT NULL DEFAULT 'legacy-unknown';
-             ALTER TABLE evidence_observations ADD COLUMN bound_contract_name TEXT NULL;").await
-    }
-
-    async fn migrate(
-        database_url: &str,
-        from: i64,
-        statements: &'static str,
-    ) -> Result<bool, EvidenceStoreError> {
-        let options = SqliteConnectOptions::from_str(database_url)
-            .map_err(EvidenceStoreError::unavailable)?
-            .create_if_missing(false)
-            .synchronous(SqliteSynchronous::Full)
-            .busy_timeout(BUSY_TIMEOUT);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .map_err(EvidenceStoreError::unavailable)?;
-        let result = async {
-            let mut transaction = pool
-                .begin_with("BEGIN IMMEDIATE")
-                .await
-                .map_err(EvidenceStoreError::unavailable)?;
-            let found: i64 = sqlx::query_scalar(
-                "SELECT version FROM flaggo_schema_versions WHERE component = ?",
-            )
-            .bind(COMPONENT_NAME)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(EvidenceStoreError::unavailable)?;
-            if found == from + 1 {
-                return Ok(false);
-            }
-            if found != from {
-                return Err(EvidenceStoreError::UnsupportedSchemaVersion {
-                    component: COMPONENT_NAME,
-                    found,
-                    expected: from,
-                });
-            }
-            sqlx::raw_sql(statements)
-                .execute(&mut *transaction)
-                .await
-                .map_err(EvidenceStoreError::unavailable)?;
-            sqlx::query("UPDATE flaggo_schema_versions SET version = ? WHERE component = ?")
-                .bind(from + 1)
-                .bind(COMPONENT_NAME)
-                .execute(&mut *transaction)
-                .await
-                .map_err(EvidenceStoreError::unavailable)?;
-            transaction
-                .commit()
-                .await
-                .map_err(EvidenceStoreError::unavailable)?;
-            Ok(true)
-        }
-        .await;
-        pool.close().await;
-        result
-    }
-
     async fn initialize(&self) -> Result<(), EvidenceStoreError> {
         let mut transaction = self
             .pool
@@ -331,7 +258,6 @@ impl SqliteEvidenceStore {
             }
         }
         for statement in [
-            CREATE_CATALOG_STATE,
             CREATE_CHECKPOINTS,
             CREATE_OBSERVATIONS,
             CREATE_OBSERVATION_INDEXES,
@@ -474,7 +400,7 @@ impl SqliteEvidenceStore {
 }
 
 #[async_trait]
-impl EvidenceStore for SqliteEvidenceStore {
+impl crate::telemetry::TelemetryProjectionStore for SqliteEvidenceStore {
     async fn projection_claim(&self) -> Result<Option<ProjectionClaim>, EvidenceStoreError> {
         let epoch: i64 =
             sqlx::query_scalar("SELECT epoch FROM evidence_projection_claim WHERE singleton = 1")
@@ -535,72 +461,6 @@ impl EvidenceStore for SqliteEvidenceStore {
         })
     }
 
-    async fn save_catalog(
-        &self,
-        claim: ProjectionClaim,
-        catalog: StoredContractCatalog,
-    ) -> Result<(), EvidenceStoreError> {
-        validate_catalog(&catalog)?;
-        let mut transaction = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(EvidenceStoreError::unavailable)?;
-        validate_projection_claim(&mut transaction, claim).await?;
-        sqlx::query(
-            "INSERT INTO evidence_contract_catalog(
-                singleton,
-                etag,
-                catalog_json,
-                fetched_at_unix_ms
-             )
-             VALUES (1, ?, ?, ?)
-             ON CONFLICT(singleton) DO UPDATE SET
-                etag = excluded.etag,
-                catalog_json = excluded.catalog_json,
-                fetched_at_unix_ms = excluded.fetched_at_unix_ms",
-        )
-        .bind(&catalog.etag)
-        .bind(&catalog.payload)
-        .bind(catalog.fetched_at.timestamp_millis())
-        .execute(&mut *transaction)
-        .await
-        .map_err(EvidenceStoreError::unavailable)?;
-        transaction
-            .commit()
-            .await
-            .map_err(EvidenceStoreError::unavailable)
-    }
-
-    async fn load_catalog(&self) -> Result<Option<StoredContractCatalog>, EvidenceStoreError> {
-        let row = sqlx::query(
-            "SELECT etag, catalog_json, fetched_at_unix_ms
-             FROM evidence_contract_catalog
-             WHERE singleton = 1",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(EvidenceStoreError::unavailable)?;
-        row.map(|row| {
-            let catalog = StoredContractCatalog {
-                etag: row
-                    .try_get("etag")
-                    .map_err(EvidenceStoreError::unavailable)?,
-                payload: row
-                    .try_get("catalog_json")
-                    .map_err(EvidenceStoreError::unavailable)?,
-                fetched_at: datetime_from_millis(
-                    "catalog fetched time",
-                    row.try_get("fetched_at_unix_ms")
-                        .map_err(EvidenceStoreError::unavailable)?,
-                )?,
-            };
-            validate_catalog(&catalog)?;
-            Ok(catalog)
-        })
-        .transpose()
-    }
-
     async fn forward_checkpoint(&self) -> Result<Option<u64>, EvidenceStoreError> {
         let value: Option<i64> = sqlx::query_scalar(
             "SELECT MAX(last_inbox_batch_id)
@@ -618,9 +478,15 @@ impl EvidenceStore for SqliteEvidenceStore {
         &self,
         claim: ProjectionClaim,
         expected_checkpoint: Option<u64>,
+        inbox_received_at: DateTime<Utc>,
         commit: EvidenceMaterializationCommit,
     ) -> Result<EvidenceStoreCommitResult, EvidenceStoreError> {
         validate_commit(&commit)?;
+        let first_inbox = inbox_received_at
+            .timestamp_nanos_opt()
+            .filter(|time| *time >= 0)
+            .ok_or_else(|| EvidenceStoreError::InvalidWrite("invalid inbox time".into()))?
+            .to_string();
         let mut transaction = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
@@ -697,6 +563,7 @@ impl EvidenceStore for SqliteEvidenceStore {
                     observed_time_source,
                     protocol_kind,
                     decision_id,
+                    contract_name, service_version, first_inbox_unix_nano,
                     contract_digest,
                     payload_json,
                     materializer_version,
@@ -706,7 +573,7 @@ impl EvidenceStore for SqliteEvidenceStore {
                     routing_version,
                     created_at_unix_ms
                  )
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(observation_id) DO NOTHING",
             )
             .bind(observation.origin.source_class())
@@ -727,6 +594,9 @@ impl EvidenceStore for SqliteEvidenceStore {
             .bind(&observation.observed_time_source)
             .bind(&observation.protocol_kind)
             .bind(&observation.decision_id)
+            .bind(&observation.contract_name)
+            .bind(&observation.service_version)
+            .bind(&first_inbox)
             .bind(&observation.contract_digest)
             .bind(&observation.payload_json)
             .bind(&observation.versions.materializer)
@@ -809,10 +679,11 @@ impl EvidenceStore for SqliteEvidenceStore {
             .map_err(EvidenceStoreError::unavailable)?;
         Ok(result)
     }
+}
 
+#[async_trait]
+impl EvidenceStore for SqliteEvidenceStore {
     async fn inspect(&self) -> Result<EvidenceStoreHealth, EvidenceStoreError> {
-        let has_cached_catalog =
-            count(&self.pool, "SELECT COUNT(*) FROM evidence_contract_catalog").await? == 1;
         let observation_count =
             count(&self.pool, "SELECT COUNT(*) FROM evidence_observations").await?;
         let provenance_count = count(
@@ -841,7 +712,6 @@ impl EvidenceStore for SqliteEvidenceStore {
         .await
         .map_err(EvidenceStoreError::unavailable)?;
         Ok(EvidenceStoreHealth {
-            has_cached_catalog,
             observation_count,
             provenance_count,
             diagnostic_count,
@@ -875,6 +745,7 @@ impl EvidenceStore for SqliteEvidenceStore {
                     observed_time_source,
                     protocol_kind,
                     decision_id,
+                    contract_name, service_version,
                     contract_digest,
                     payload_json,
                     materializer_version,
@@ -925,6 +796,7 @@ async fn verify_existing_observation(
                 observed_time_source,
                 protocol_kind,
                 decision_id,
+                contract_name, service_version,
                 contract_digest,
                 payload_json,
                 materializer_version,
@@ -1008,7 +880,7 @@ fn decode_observation(row: &SqliteRow) -> Result<StoredEvidenceObservation, Evid
                 .try_get("environment")
                 .map_err(EvidenceStoreError::unavailable)?,
         },
-        source: SourceKey {
+        source: EvidenceSourceSelector {
             signal,
             instrumentation_scope: row
                 .try_get("instrumentation_scope")
@@ -1035,6 +907,12 @@ fn decode_observation(row: &SqliteRow) -> Result<StoredEvidenceObservation, Evid
             .map_err(EvidenceStoreError::unavailable)?,
         decision_id: row
             .try_get("decision_id")
+            .map_err(EvidenceStoreError::unavailable)?,
+        contract_name: row
+            .try_get("contract_name")
+            .map_err(EvidenceStoreError::unavailable)?,
+        service_version: row
+            .try_get("service_version")
             .map_err(EvidenceStoreError::unavailable)?,
         contract_digest: row
             .try_get("contract_digest")

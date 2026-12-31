@@ -77,11 +77,8 @@ const knownAttributeNames = [
   "flaggo.materializer.item.outcome",
   "flaggo.inbox.expired.batch_count",
   "flaggo.inbox.expired.payload_bytes",
-  "flaggo.materializer.active_route_count",
-  "flaggo.materializer.current_contract_count",
   "flaggo.materializer.evidence.conflict_count",
   "flaggo.materializer.evidence.diagnostic_count",
-  "flaggo.materializer.evidence.has_cached_catalog",
   "flaggo.materializer.evidence.observation_count",
   "flaggo.materializer.evidence.provenance_count",
   "flaggo.materializer.batches_read",
@@ -98,7 +95,6 @@ const knownAttributeNames = [
   "flaggo.materializer.oldest_pending_age_ms",
   "flaggo.materializer.newest_evidence_observed_at_unix_nano",
   "flaggo.materializer.provenance_created",
-  "flaggo.materializer.catalog_retained",
 ] as const;
 
 const normalizedAttributeNames = new Map<string, string>(

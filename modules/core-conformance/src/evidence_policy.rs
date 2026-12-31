@@ -216,28 +216,6 @@ pub fn c09_projection_policy() {
         }
         validate_observation(&valid).unwrap();
     }
-    let catalog = StoredContractCatalog {
-        etag: "\"opaque\"".into(),
-        payload: br#"{"contracts":[]}"#.to_vec(),
-        fetched_at: chrono::DateTime::from_timestamp(0, 0).unwrap(),
-    };
-    validate_catalog(&catalog).unwrap();
-    for etag in ["", "invalid\n"] {
-        assert!(matches!(
-            validate_catalog(&StoredContractCatalog {
-                etag: etag.into(),
-                ..catalog.clone()
-            }),
-            Err(EvidenceStoreError::InvalidWrite(_))
-        ));
-    }
-    assert!(matches!(
-        validate_catalog(&StoredContractCatalog {
-            payload: b"{".to_vec(),
-            ..catalog
-        }),
-        Err(EvidenceStoreError::InvalidWrite(_))
-    ));
     let mut batch = commit(3, vec![original]);
     batch.diagnostics.push(diagnostic);
     validate_commit(&batch).unwrap();

@@ -2,9 +2,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flaggo_core_conformance::evidence::{self, EvidenceFixture, InboxFixture, QueryCases};
-use flaggo_evidence_store::{
-    EvidenceAnalysisStore, EvidenceStore, SqliteEvidenceAnalysisStore, SqliteEvidenceStore,
-};
+use flaggo_evidence_store::telemetry::*;
+use flaggo_evidence_store::{EvidenceStore, SqliteEvidenceAnalysisStore, SqliteEvidenceStore};
 use flaggo_raw_otlp_inbox::{RawOtlpInbox, RawOtlpInboxLimits, SqliteRawOtlpInbox};
 use sqlx::SqlSafeStr;
 
@@ -33,7 +32,16 @@ impl Fixture {
                 .unwrap(),
         );
         let writer = Arc::new(SqliteEvidenceStore::connect(&url).await.unwrap());
-        let reader = Arc::new(SqliteEvidenceAnalysisStore::connect(&url).await.unwrap());
+        let scope = evidence::scope();
+        let reader = Arc::new(
+            SqliteEvidenceAnalysisStore::connect(
+                &url,
+                scope.authority,
+                vec![SourceGrant::Legacy(scope.source.unwrap())],
+            )
+            .await
+            .unwrap(),
+        );
         Self {
             _directory: directory,
             url,
@@ -86,7 +94,7 @@ impl EvidenceFixture for Fixture {
     async fn fresh_writer(&self) -> Arc<dyn EvidenceStore> {
         Arc::new(SqliteEvidenceStore::connect(&self.url).await.unwrap())
     }
-    fn reader(&self) -> Arc<dyn EvidenceAnalysisStore> {
+    fn reader(&self) -> Arc<dyn TelemetryAnalysisStore> {
         self.reader.clone()
     }
     async fn fail_projection_commit(&self, enabled: bool) {

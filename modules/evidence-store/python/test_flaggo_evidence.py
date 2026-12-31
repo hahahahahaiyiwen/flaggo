@@ -13,12 +13,11 @@ class EvidenceDecoderTests(unittest.TestCase):
         fixture = Path(__file__).resolve().parents[3] / "contracts/fixtures/telemetry-v2/saved-result.json"
         self.assertEqual(load_rows(fixture), [{"signal_name": "request.completed", "release": None}])
 
-    def test_reads_historical_and_exact_scope_results(self):
+    def test_rejects_contract_scoped_results(self):
         fixtures = Path(__file__).resolve().parents[3] / "contracts/fixtures"
         for version in (1, 2):
-            with self.subTest(version=version):
-                self.assertEqual(load_rows(fixtures / f"evidence-query-result-v{version}.json"),
-                                 [{"value": 9007199254740993}])
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "Unsupported"):
+                load_rows(fixtures / f"evidence-query-result-v{version}.json")
 
     def test_shared_cells_preserve_precision_and_reject_invalid_values(self):
         root = Path(__file__).resolve().parents[3]

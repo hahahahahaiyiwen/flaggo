@@ -69,8 +69,7 @@ telemetry alone cannot guarantee completeness.
 The receipt records SDK receipt, **not** use, outcome, success of the business
 operation or causal effect. There is no `decision.applied` event. Analysis can
 look for links in ordinary signals but must preserve gaps. See the
-[projection and read contract](../../modules/evidence-store/README.md#staged-application-telemetry).
-The SDK emits this shape; worker cutover is tracked in #116.
+[projection and read contract](../../modules/evidence-store/README.md#application-telemetry).
 
 ## Flaggo OTLP/HTTP profile
 

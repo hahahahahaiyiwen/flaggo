@@ -10,6 +10,29 @@ import {
   waitForReady,
 } from "./host-process.mjs";
 
+// The local receiver attests application scope, not a backend or browser identity.
+export const tetrisTelemetryGrants = JSON.stringify([
+  { legacy: {
+    signal: "log",
+    instrumentationScope: "@flaggo/sdk",
+    signalName: "flaggo.decision.received",
+  } },
+  ...[
+    ["tetris.experience.challenge_balance", "1"],
+    ["tetris.experience.lines_cleared", "{line}"],
+    ["tetris.experience.game_over_count", "{game}"],
+    ["tetris.experience.active_play_ms", "ms"],
+  ].map(([signalName, metricUnit]) => ({
+    legacy: {
+      signal: "metric",
+      instrumentationScope: "tetris.experience",
+      signalName,
+      metricKind: "gauge",
+      metricUnit,
+    },
+  })),
+]);
+
 export async function startLocalFlaggoHosts({
   lifecycle,
   repositoryRoot,
@@ -107,10 +130,7 @@ export async function startLocalFlaggoHosts({
       paths.evidenceMaterializerLog,
       repositoryRoot,
       {
-        FLAGGO_CONTRACT_CATALOG_URL:
-          `${hosts.contractUrl}${scopePath}/decision-contract-catalog/current`,
         FLAGGO_DATABASE_URL: databaseUrl,
-        FLAGGO_MATERIALIZER_CATALOG_INTERVAL_SECONDS: "1",
         FLAGGO_MATERIALIZER_POLL_INTERVAL_MS: "25",
       },
       { reportsListeningUrl: false },
@@ -124,16 +144,11 @@ export async function startLocalFlaggoHosts({
       host,
       startup: {
         ...startup,
-        activeRoutes: startup["flaggo.materializer.active_route_count"],
-        currentContracts:
-          startup["flaggo.materializer.current_contract_count"],
         evidenceStore: {
           conflictCount:
             startup["flaggo.materializer.evidence.conflict_count"],
           diagnosticCount:
             startup["flaggo.materializer.evidence.diagnostic_count"],
-          hasCachedCatalog:
-            startup["flaggo.materializer.evidence.has_cached_catalog"],
           observationCount:
             startup["flaggo.materializer.evidence.observation_count"],
           provenanceCount:
@@ -158,6 +173,7 @@ export async function startLocalFlaggoHosts({
       {
         FLAGGO_ANALYSIS_COPILOT_HOME: paths.copilotHome,
         FLAGGO_ANALYSIS_TENANT: authority.tenant,
+        FLAGGO_ANALYSIS_TELEMETRY_GRANTS: tetrisTelemetryGrants,
         FLAGGO_ANALYSIS_APPLICATION: authority.application,
         FLAGGO_ANALYSIS_ENVIRONMENT: authority.environment,
         ...inferenceEnvironment,

@@ -24,13 +24,13 @@ const EVIDENCE_PAGE_SIZE: u32 = 100;
 const EVIDENCE_QUERY: &str = "\
 SELECT observation_sequence, signal_name, payload_json \
 FROM observations \
-WHERE signal_name IN (\
-    'flaggo.decision.received', \
+WHERE ((protocol_kind = 'decision.received' AND contract_name = 'tetris.dropInterval') \
+OR signal_name IN (\
     'tetris.experience.challenge_balance', \
     'tetris.experience.lines_cleared', \
     'tetris.experience.game_over_count', \
     'tetris.experience.active_play_ms'\
-)";
+))";
 
 #[derive(Default)]
 pub struct TetrisPlaygroundAgentProvider {
@@ -231,11 +231,9 @@ fn evidence_page_size(description: &Value) -> Result<u32, AnalysisError> {
 }
 
 fn decode_query_page(mut result: Value) -> Result<Value, AnalysisError> {
-    use flaggo_evidence_store::{EVIDENCE_RESULT_FORMAT, EVIDENCE_VALUE_FORMAT, EvidenceValue};
-    if !matches!(
-        result["resultFormat"].as_str(),
-        Some("flaggo.evidence.query-result/v1" | EVIDENCE_RESULT_FORMAT)
-    ) || result["valueFormat"] != EVIDENCE_VALUE_FORMAT
+    use flaggo_evidence_store::{EVIDENCE_VALUE_FORMAT, EvidenceValue, telemetry::RESULT_FORMAT};
+    if !matches!(result["resultFormat"].as_str(), Some(RESULT_FORMAT))
+        || result["valueFormat"] != EVIDENCE_VALUE_FORMAT
     {
         return Err(AnalysisError::Evidence(
             "unsupported saved evidence result/value format".to_owned(),

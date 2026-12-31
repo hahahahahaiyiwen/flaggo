@@ -45,6 +45,9 @@ authentication, stale distributed workers, isolated execution or distribution.
 `evidence::InboxFixture` and `EvidenceFixture` supply semantic capabilities,
 fresh clients and injected append/checkpoint failures. `QueryCases` supplies
 representative provider SQL and a fixed labelled `QueryCorpus`. Every profile
+reader for C11 is bound to the `scope()` application and its legacy source
+only. Broad discovery must omit other sources and origins, explicit unauthorized
+reads must fail, and exact target and release filters must exclude unknowns. Every profile
 must include all twelve required C11 categories; provider-specific arithmetic
 is explicit rather than assumed portable. The SQLite corpus is
 `contracts/fixtures/evidence-query-sqlite-v1.json`. Shared assertions contain

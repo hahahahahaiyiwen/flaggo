@@ -46,9 +46,9 @@ not timestamps. Receipt order is inbox order; absent `projectedHour` means
 immediate projection. Projection hours cannot decrease along this single
 checkpoint stream, even when event times arrive out of order.
 `savedQueryCases` override the saved limits or specify
-adapter faults. The Rust tests check envelope authorization and portable
-scope/cell encoding. Live projection, fault injection and SDK delivery must
-be exercised by the implementing adapters (#116, #117).
+adapter faults. Rust tests cover envelope authorization, portable scope/cell
+encoding, real OTLP projection, permission-bound SQLite reads and exact-version
+activity across restarts.
 
 Install and run:
 

@@ -58,9 +58,9 @@ Resource's declared scope and authorizes the whole batch before durably
 appending unchanged OTLP bytes with a trusted producer/scope envelope. One
 missing or forbidden scope rejects the entire request without writes.
 The Evidence Materializer rechecks that envelope and owns
-decomposition, typed decoding, route construction, relevance selection,
+decomposition, typed decoding, source attribution,
 deduplication, and the query-ready Evidence Store projection. Async analysis
-owns semantic interpretation and correlation.
+owns relevance selection, semantic interpretation and correlation.
 
 The query-ready projection represents numeric OTel attributes as JSON numbers
 with their declared type: `int64` remains an exact integer, and finite doubles
@@ -153,15 +153,14 @@ later analysis:
 - the returned result JSON and result hash;
 - evaluation source and optional rule name;
 - observation time; and
-- optional correlation attributes supplied by the surrounding app/request
-  context.
+- the serialized application inputs, plus request correlation when available.
 
 This is a raw decision observation. It is not, by itself, proof that the app
 applied the result and is not clean learning evidence.
 
-The SDK-generated decision ID is correlation metadata, not the Evidence Store
-record key. A stable observation identity is derived separately from the raw
-OTLP envelope unless the event supplies an explicit observation ID. Trace
+The SDK-generated decision ID identifies a receipt within its application,
+origin and restricted producer binding. Replays cannot refresh the first
+receipt time. Conflicting content is diagnosed rather than replacing it. Trace
 records use the pair `(traceId, spanId)` as identity; a span ID alone is not
 globally sufficient.
 
@@ -170,78 +169,17 @@ The next logical evaluation may carry the prior applied exposure as
 It is not proof that the newly returned decision will be exposed and it does
 not select runtime authority.
 
-## Evidence source declarations
+## Application telemetry discovery
 
-Each entry in `DecisionContract.learning.evidence` declares one logical
-observed value:
+The materializer projects supported authorized signals without consulting
+Contract Service. The application reports optional `service.version` on each
+Resource. A release is not an authority or a contract binding. Unknown
+release and target stay unknown, even for records sharing a trace.
 
-```yaml
-evidence:
-  - name: recovery_failure
-    description: Recovery failures observed after a runtime decision.
-    attribute: recovery_failures_5s
-    correlateBy:
-      - session_id
-    source:
-      kind: metric
-      scope: tetris.engine
-      name: tetris.recovery_failure
-      metricKind: sum
-      unit: "{failure}"
-      correlation:
-        session_id:
-          location: signal
-          attribute: tetris.session.id
-```
-
-The fields mean:
-
-| Field | Meaning |
-| --- | --- |
-| `name` | Contract-local identity of one observed value |
-| `attribute` | Contract attribute whose schema defines that value |
-| `correlateBy` | Additional contract attributes required to associate the surrounding activity |
-| `source` | The one exact application-owned OTel metric, log, span, or span event selected for this evidence |
-
-Every source matches an exact, case-sensitive instrumentation-scope and signal
-name. Metric sources also match metric kind and unit. Span-event sources match
-their parent span name. Each source's `correlation` map must contain exactly the
-contract attributes listed by `correlateBy`; each mapping identifies a
-`resource`, `scope`, `signal`, or span-event `parentSpan` attribute.
-
-The contract does not name a vendor table or database column. The receiver
-enqueues all valid application telemetry before selection. The materializer
-always recognizes built-in Flaggo protocol observations and separately applies
-active materialization routes to ordinary application telemetry.
-
-Contract Service exposes every current authority-bound contract at
-`/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contract-catalog/current`. The complete deployed contract,
-including `AuthorityScope`, is covered by `contractDigest`. The materializer
-compiles that catalog into:
-
-```text
-CurrentContracts
-  (AuthorityScope, contractName) -> contractDigest
-
-ActiveSourceCounts
-  MaterializationRoute -> u32
-```
-
-Several contracts may keep the same route active. Candidate admission is an
-expected `O(1)` route lookup and does not enumerate those contracts. Ordinary
-telemetry carries no contract digest and is stored once even when several
-contracts use its source.
-
-The catalog response `ETag` is opaque conditional-fetch state. It is never an
-observation, provenance, diagnostic, or checkpoint identity. The worker
-durably caches each valid catalog directly. A failed or invalid refresh retains
-the previous catalog. With no catalog, an empty route map still keeps
-`flaggo.decision.received` acquisition independent of catalog availability.
-
-Decoder, identity, projection, or routing-protocol version changes define a
-new global forward-checkpoint namespace. Catalog changes do not reset or bypass
-the checkpoint and never revisit completed inbox batches. Newly active routes
-apply when pending or future batches are first processed.
+Analysis discovers distinct visible source selectors under host grants.
+Each selector matches signal type, instrumentation scope and name, plus
+metric kind and unit or parent span name where applicable. Browser grants
+also require an exact target. See the [read policy](../../../modules/evidence-store/README.md#analysis-reads).
 
 ## Correlation and analysis
 
@@ -256,7 +194,7 @@ learning evidence.
 Analysis may use:
 
 1. a direct `flaggo.decision.id` when the app provides it;
-2. every contract attribute named by `correlateBy`;
+2. available trace/span context and supplied decision inputs;
 3. contract name/digest and evidence source identity; and
 4. analysis-owned time windows or other documented heuristics.
 
@@ -281,11 +219,11 @@ DecisionObservation {
   contractDigest,
   executableDigest,
   result,
-  correlationAttributes
+  inputAttributes
 }
 
-analyze(decision observations, application observations, required attributes)
-  -> Evidence scoped to exact contractDigest
+analyze(decision observations, application observations)
+  -> Application knowledge and evidence for exact-target proposals
 ```
 
 Missing or unknown decision IDs, absent correlation attributes, mismatched
@@ -312,13 +250,13 @@ The versioned materializer produces:
   data point.
 
 It recursively decodes `AnyValue`, derives separate logical identities and
-canonical content digests, performs route admission, deduplicates, and writes
+canonical content digests, validates receipts, deduplicates, and writes
 query-ready observations. A materialized observation preserves its complete
 authority and source key, resource and instrumentation-scope context, selected
 signal payload, producing versions, and inbox provenance.
 
 Exactly one Evidence Materializer is active per database. Its forward
-checkpoint and catalog state are single-writer coordination; active-active
+checkpoint and ownership epoch are single-writer coordination; active-active
 materializers and partitioned work claims are deferred scale-out concerns.
 The checkpoint is global across materializer, decoder, identity, projection,
 and routing versions. An upgraded materializer continues after the last
@@ -347,10 +285,8 @@ Fatal startup, inspection, or materialization failures emit a structured
 failure event before process exit. Duplicate and conflict counts remain part
 of each committed-page event, while durable conflict and diagnostic totals are
 reported at startup.
-Materialization does not persist eager
-observation-to-contract associations. Analysis loads an exact immutable
-contract and joins its evidence declarations to reusable observations by
-`AuthorityScope + SourceKey` before evaluating predicates and correlation.
+Materialization does not infer observation-to-contract associations. Analysis
+interprets reusable observations and correlates them with decision receipts.
 
 The store is not:
 
@@ -366,12 +302,13 @@ storage do not alter Runtime Evaluation semantics.
 
 ## Learning loop
 
-For a contract with `learning`:
+The [application analysis lifecycle](APPLICATION_ANALYSIS.md) separates
+investigation scheduling from exact-version activity. The store reports the
+latest qualifying receipt time, not whether a proposal should be made:
 
 ```text
-accepted-ready contract digest
-  -> wait learning.policy.evaluate.interval
-  -> read correlated evidence for current contract
+authorized application
+  -> discover and correlate visible telemetry
   -> run one bounded asynchronous analysis
   -> produce no candidate, failure, or proposed executable rules
   -> validate candidate against exact contractDigest
@@ -379,16 +316,13 @@ accepted-ready contract digest
 
 separate Contract Service activator
   -> apply auto-activation policy
-  -> atomically activate if still current and eligible
+  -> atomically activate if eligible
 ```
 
-Only one analysis cycle may claim a contract-name workspace at a time. Each
-cycle binds one exact current digest. Queries read live scoped evidence and
+Queries read live scoped evidence and
 persist datasets with output-column metadata and query execution times; the
 agent chooses time windows and accounts for materialization delay. There is no
-cycle-wide cutoff or ingestion watermark. The next interval starts after the previous cycle
-reaches a terminal outcome. Recoverable attempts resume the same cycle without
-advancing cadence. Runtime continues using the existing active executable
+cycle-wide cutoff or ingestion watermark. Runtime continues using the existing active executable
 throughout evidence delay, analysis, failure, Candidate persistence, and
 activation attempts.
 
@@ -410,12 +344,9 @@ aggregation, and analysis method. It records those choices and the evidence
 references in generation provenance rather than adding them to the initial
 contract syntax.
 
-When a newer digest becomes current, the older cycle receives a bounded
-checkpoint period and becomes superseded. Candidate admission independently
-rechecks current identity, so catalog-detection delay cannot persist a stale
-proposal. Analysis results and generation provenance remain attached to the
-digest that produced them. Immutable source observations may be reused only
-when a later analysis explicitly selects and interprets them.
+Multiple accepted digests can have independent activity. Silence does not
+retire a version, cancel a Candidate or change serving. Only Analysis applies
+the activity window when considering new targets.
 
 ## Phase 4 Flaggo OTLP logs mapping
 
@@ -434,12 +365,14 @@ Required decision attributes:
 - `flaggo.contract.name`
 - `flaggo.contract.digest`
 - `flaggo.executable.digest`
+- `flaggo.input.attributes.json`
 - `flaggo.result.json`
 - `flaggo.result.hash`
 - `flaggo.evaluation.source`
 - optional `flaggo.evaluation.rule`
 
-Correlation attributes use `flaggo.correlation.<name>`.
+See the [SDK receipt v2 mapping](../../../contracts/otel/README.md#sdk-receipt-v2)
+for input snapshots and optional request correlation.
 
 ## Invariants
 
@@ -447,13 +380,11 @@ Correlation attributes use `flaggo.correlation.<name>`.
 2. `decide()` emits decision-received telemetry, not clean learning evidence.
 3. The SDK emits telemetry through OpenTelemetry rather than requiring
    server-side runtime session state or confirmation RPCs.
-4. Evidence is declared as one logical observed value and one required OTel
-   source per contract entry.
+4. Decision contracts do not declare evidence sources or correlation mappings.
 5. Async analysis, not ingestion, decides whether decision observations and
    selected application telemetry are usable evidence.
 6. Materialized application observations are reusable and contract-agnostic;
-   analysis outputs and generation provenance remain scoped to the exact
-   contract digest that interpreted them.
+   proposals and their generation provenance identify an exact target.
 7. Learning produces an immutable candidate and cannot activate it directly.
 8. Evidence delay or analysis failure leaves the existing runtime activation
    unchanged.
