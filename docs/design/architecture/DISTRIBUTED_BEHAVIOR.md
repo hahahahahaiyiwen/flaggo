@@ -2,8 +2,8 @@
 
 ## Status
 
-The dated baseline below belongs to the #93 design gate. Implemented revisions
-and remaining #94 acceptance are tracked separately in [CORE_EXTRACTION](CORE_EXTRACTION.md).
+The baseline below describes the #93 design review. See the
+[extraction record](CORE_EXTRACTION.md) for what changed in #94 and afterward.
 
 Supporting design for [the portable-core ADR](PORTABLE_CORE.md), issue #93.
 D2-D5 models and the D7 threat-model baseline have dated approvals below or in
