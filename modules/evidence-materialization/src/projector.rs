@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    CompiledContractCatalog, MaterializationRoute,
     builtin::{BuiltInEvaluation, evaluate as evaluate_builtin},
     candidate::{AttributeLookupError, Candidate, lookup_attribute},
     decode_batch,
@@ -16,7 +15,6 @@ use crate::{
 
 pub fn project_batch(
     batch: &RawOtlpInboxBatch,
-    catalog: &CompiledContractCatalog,
     versions: &MaterializerVersions,
 ) -> EvidenceMaterializationCommit {
     let decoded = decode_batch(batch);
@@ -71,7 +69,7 @@ pub fn project_batch(
                     candidate,
                     authority,
                     origin,
-                    Some("decision.received".to_owned()),
+                    Some(decision.contract_name),
                     Some(decision.decision_id),
                     Some(decision.contract_digest),
                     versions,
@@ -91,11 +89,17 @@ pub fn project_batch(
             BuiltInEvaluation::NotBuiltIn => {}
         }
 
-        let route = MaterializationRoute {
-            authority: authority.clone(),
-            source: candidate.source_key(),
-        };
-        if !catalog.contains_route(&route) {
+        if candidate.instrumentation_scope.is_empty()
+            || candidate.signal_name.is_empty()
+            || candidate.parent_span_name.as_deref() == Some("")
+        {
+            diagnostics.push(create_diagnostic(
+                batch.inbox_batch_id.get(),
+                Some(candidate.ordinal),
+                "observation.source_unresolved",
+                "The signal has no complete source selector.".into(),
+                None,
+            ));
             continue;
         }
         observations.push(create_observation(
@@ -123,7 +127,7 @@ fn create_observation(
     candidate: Candidate,
     authority: AuthorityScope,
     origin: ObservationOrigin,
-    protocol_kind: Option<String>,
+    receipt_name: Option<String>,
     decision_id: Option<String>,
     contract_digest: Option<String>,
     versions: &MaterializerVersions,
@@ -131,7 +135,15 @@ fn create_observation(
     let payload_json = serde_json::to_vec(&candidate.canonical_payload())
         .expect("canonical candidate JSON must serialize");
     let content_digest = hash_bytes(&payload_json);
-    let logical_source_id = if candidate.identity_is_content_derived {
+    let logical_source_id = if let Some(id) = &decision_id {
+        hash_parts(&[
+            b"flaggo-decision-receipt-v2",
+            authority.tenant.as_bytes(),
+            authority.application.as_bytes(),
+            authority.environment.as_bytes(),
+            id.as_bytes(),
+        ])
+    } else if candidate.identity_is_content_derived {
         hash_parts(&[
             b"flaggo-logical-source-content-v3",
             authority.tenant.as_bytes(),
@@ -177,6 +189,12 @@ fn create_observation(
     EvidenceObservationWrite {
         candidate_ordinal: candidate.ordinal,
         observation: EvidenceObservation {
+            contract_name: receipt_name.or_else(|| origin.bound_contract_name().map(str::to_owned)),
+            service_version: required_resource_string(
+                candidate.resource_attributes(),
+                "service.version",
+            )
+            .ok(),
             origin,
             observation_id,
             logical_source_id,
@@ -185,7 +203,7 @@ fn create_observation(
             source: candidate.source_key(),
             observed_at_unix_nano: candidate.observed_at_unix_nano,
             observed_time_source: candidate.observed_time_source.to_owned(),
-            protocol_kind,
+            protocol_kind: decision_id.as_ref().map(|_| "decision.received".to_owned()),
             decision_id,
             contract_digest,
             payload_json,

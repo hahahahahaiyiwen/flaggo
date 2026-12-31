@@ -11,7 +11,7 @@ The local implementation combines:
 - one durable, name-keyed workspace with an exclusive process and OS lock;
 - one immutable exact contract digest per cycle, with live evidence queries
   and persisted datasets;
-- read-only, contract-scoped, bounded SQL over the Evidence Store;
+- read-only, application-scoped, bounded SQL over the Evidence Store;
 - SQL-to-file results and a fresh-process local Python modeling tool;
 - a Copilot SDK adapter running the local Copilot CLI in empty mode;
 - module-owned role/task prompts, composable unversioned skills, and an
@@ -138,13 +138,27 @@ narrower workspace read/write paths.
    is available for imports, while `__file__`
    identifies the saved execution copy. Each invocation has fresh memory.
 
-SQL validation, source/authority/contract scope, byte limits
+SQL validation, application and source permissions, byte limits
 and query timeout remain enforced by the trusted SQL capability. Row overflow
 is now explicit successful truncation; byte/time failures do not return a
 successful partial artifact. History and trusted audit entries refer to
 saved results rather than duplicating their rows. Save/history/audit errors
 remain explicit; interrupted multi-file persistence can leave an orphan file,
 not a successful result or an automatically retried query.
+
+`describe` discovers visible sources and reports `sourcesTruncated`. The host
+sets `FLAGGO_ANALYSIS_TELEMETRY_GRANTS` to a JSON array of explicit grants.
+For example, for the unclassified local receiver:
+
+```json
+[{"legacy":{"signal":"log","instrumentationScope":"sender.http","signalName":"request.completed"}}]
+```
+
+Use `backend` for classified backend sources, or `{"browser":{"source":{...},"target":{"contractName":"...","contractDigest":"sha256:..."}}}`
+for an exact browser binding. Include `metricKind` and `metricUnit` for metrics
+and `parentSpanName` for span events. Grant SDK receipts separately (`log`,
+`@flaggo/sdk`, `flaggo.decision.received`). Grant only data appropriate for
+the analyst, including any nested decision inputs.
 
 Queries read live evidence: no cycle-wide timestamp cutoff or ingestion
 watermark is imposed. The agent selects time predicates and an appropriate lag,
@@ -310,6 +324,7 @@ protocol is an explicit operator action, not an automatic retry strategy.
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `FLAGGO_DATABASE_URL` | `sqlite://flaggo.db` | Read-only Evidence Store database |
+| `FLAGGO_ANALYSIS_TELEMETRY_GRANTS` | required | JSON source grants within the configured application |
 | `FLAGGO_CONTRACT_SERVICE_URL` | `http://127.0.0.1:5000` | Base URL for current-contract reads and Candidate admission |
 | `FLAGGO_CONTRACT_CATALOG_URL` | derived from Contract Service | Optional full current-catalog endpoint URL |
 | `FLAGGO_ANALYSIS_WORKSPACE_ROOT` | `./flaggo-analysis-workspaces` | Durable contract workspaces |

@@ -37,7 +37,7 @@ scope must be authorized before the complete payload and
 `flaggo.otlp.authorization/v1` envelope are appended atomically. One forbidden
 or missing scope rejects the entire batch without writes. OTel Ingestion does not:
 
-- derive a signal `SourceKey` or `MaterializationRoute`;
+- derive a signal `EvidenceSourceSelector`;
 - split one request by Resource or signal item;
 - decide whether telemetry is relevant to a current contract;
 - materialize or correlate evidence; or

@@ -34,8 +34,20 @@ where
         config.query_timeout,
         config.resource_scope.clone(),
     )?);
-    let evidence_store =
-        Arc::new(SqliteEvidenceAnalysisStore::connect(&config.database_url).await?);
+    let scope = &config.resource_scope;
+    let authority = flaggo_evidence_store::AuthorityScope::new(
+        scope.tenant.clone(),
+        scope.application.clone(),
+        scope.environment.clone(),
+    )?;
+    let evidence_store = Arc::new(
+        SqliteEvidenceAnalysisStore::connect(
+            &config.database_url,
+            authority,
+            config.telemetry_grants.clone(),
+        )
+        .await?,
+    );
     let workspace_provider = Arc::new(LocalWorkspaceProvider::new(&config.workspace_root)?);
     let clock = Arc::new(SystemClock);
     let capabilities = Arc::new(LocalCapabilityFactory::new(

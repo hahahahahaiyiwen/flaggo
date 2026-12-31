@@ -5,10 +5,8 @@ use std::{error::Error, time::Instant};
 
 use chrono::Utc;
 use config::MaterializerConfig;
-use flaggo_evidence_materializer::{
-    CatalogFetch, CompiledContractCatalog, EvidenceMaterializer, HttpContractCatalogProvider,
-};
-use flaggo_evidence_store::{EvidenceStore, SqliteEvidenceStore};
+use flaggo_evidence_materializer::EvidenceMaterializer;
+use flaggo_evidence_store::SqliteEvidenceStore;
 use flaggo_raw_otlp_inbox::SqliteRawOtlpInbox;
 use flaggo_service_observability::ServiceObservability;
 use observability::{INSTRUMENTATION_SCOPE, MaterializerObservability, SERVICE_NAME};
@@ -21,21 +19,8 @@ use tracing::Instrument as _;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if arguments == ["--migrate-v4-to-v5"] {
-        SqliteEvidenceStore::migrate_v4_to_v5(&std::env::var("FLAGGO_DATABASE_URL")?).await?;
-        println!("Evidence ownership schema migrated; observations and checkpoints are unchanged.");
-        return Ok(());
-    }
-    if arguments == ["--migrate-v5-to-v6"] {
-        SqliteEvidenceStore::migrate_v5_to_v6(&std::env::var("FLAGGO_DATABASE_URL")?).await?;
-        println!("Existing evidence retains its identity and is classified as legacy-unknown.");
-        return Ok(());
-    }
     if !arguments.is_empty() {
-        return Err(std::io::Error::other(
-            "Usage: flaggo-evidence-materializer [--migrate-v4-to-v5 | --migrate-v5-to-v6]",
-        )
-        .into());
+        return Err(std::io::Error::other("Usage: flaggo-evidence-materializer").into());
     }
     let telemetry = ServiceObservability::initialize(
         SERVICE_NAME,
@@ -67,22 +52,7 @@ async fn run(observability: MaterializerObservability) -> Result<(), Box<dyn Err
     let store = SqliteEvidenceStore::connect(&config.database_url).await?;
     let inbox_for_shutdown = inbox.clone();
     let store_for_shutdown = store.clone();
-    let materializer = EvidenceMaterializer::new(inbox, store.clone(), config.read_limit).await?;
-    let (mut catalog, mut catalog_etag) = match store.load_catalog().await? {
-        Some(stored) => (
-            CompiledContractCatalog::compile(stored.payload)?,
-            Some(stored.etag),
-        ),
-        None => (CompiledContractCatalog::empty(), None),
-    };
-    let provider = config
-        .catalog_url
-        .as_deref()
-        .map(HttpContractCatalogProvider::new)
-        .transpose()?;
-    if let Some(provider) = &provider {
-        refresh_catalog(provider, &materializer, &mut catalog, &mut catalog_etag).await;
-    }
+    let materializer = EvidenceMaterializer::new(inbox, store, config.read_limit).await?;
     let health = materializer.inspect().await?;
     observability.record_health(&health);
     let startup_health = MaterializationSnapshot::new(&health, Utc::now());
@@ -92,16 +62,10 @@ async fn run(observability: MaterializerObservability) -> Result<(), Box<dyn Err
         {
             "event.name" = "flaggo.service.started",
             "flaggo.operation.outcome" = "success",
-            "flaggo.materializer.active_route_count" =
-                catalog.active_source_counts().len(),
-            "flaggo.materializer.current_contract_count" =
-                catalog.current_contracts().len(),
             "flaggo.materializer.evidence.conflict_count" =
                 health.evidence_store.conflict_count,
             "flaggo.materializer.evidence.diagnostic_count" =
                 health.evidence_store.diagnostic_count,
-            "flaggo.materializer.evidence.has_cached_catalog" =
-                health.evidence_store.has_cached_catalog,
             "flaggo.materializer.evidence.observation_count" =
                 health.evidence_store.observation_count,
             "flaggo.materializer.evidence.provenance_count" =
@@ -127,9 +91,6 @@ async fn run(observability: MaterializerObservability) -> Result<(), Box<dyn Err
 
     let mut work = interval(config.poll_interval);
     work.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut catalogs = interval(config.catalog_interval);
-    catalogs.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    catalogs.tick().await;
     loop {
         tokio::select! {
             shutdown = signal::ctrl_c() => {
@@ -157,7 +118,7 @@ async fn run(observability: MaterializerObservability) -> Result<(), Box<dyn Err
                     flaggo.batch.id = tracing::field::Empty,
                 );
                 let started = Instant::now();
-                match materializer.run_once(&catalog).instrument(span.clone()).await {
+                match materializer.run_once().instrument(span.clone()).await {
                     Ok(result) => {
                         let health = materializer.inspect().await?;
                         let outcome = observability.record_page(
@@ -227,14 +188,6 @@ async fn run(observability: MaterializerObservability) -> Result<(), Box<dyn Err
                         return Err(Box::new(error));
                     }
                 }
-            }
-            _ = catalogs.tick(), if provider.is_some() => {
-                refresh_catalog(
-                    provider.as_ref().expect("guard requires a provider"),
-                    &materializer,
-                    &mut catalog,
-                    &mut catalog_etag,
-                ).await;
             }
         }
     }
@@ -315,89 +268,4 @@ impl MaterializationSnapshot {
                 .unwrap_or(0),
         }
     }
-}
-
-async fn refresh_catalog<I, S>(
-    provider: &HttpContractCatalogProvider,
-    materializer: &EvidenceMaterializer<I, S>,
-    current: &mut CompiledContractCatalog,
-    current_etag: &mut Option<String>,
-) where
-    I: flaggo_raw_otlp_inbox::RawOtlpInbox,
-    S: EvidenceStore,
-{
-    let span = tracing::info_span!(
-        target: INSTRUMENTATION_SCOPE,
-        "flaggo.materializer.catalog.refresh",
-        otel.kind = "client",
-        flaggo.operation.name = "materializer.catalog.refresh",
-        flaggo.operation.outcome = tracing::field::Empty,
-        flaggo.failure.category = tracing::field::Empty,
-    );
-    async {
-        match provider.fetch(current_etag.as_deref()).await {
-            Ok(CatalogFetch::NotModified) => {
-                tracing::Span::current().record("flaggo.operation.outcome", "success");
-            }
-            Ok(CatalogFetch::Updated { catalog, etag }) => match materializer
-                .activate_catalog(&catalog, etag.clone(), Utc::now())
-                .await
-            {
-                Ok(()) => {
-                    tracing::Span::current().record("flaggo.operation.outcome", "success");
-                    tracing::event!(
-                        target: INSTRUMENTATION_SCOPE,
-                        tracing::Level::INFO,
-                        {
-                            "event.name" = "flaggo.materializer.catalog.activated",
-                            "flaggo.operation.outcome" = "success",
-                            "flaggo.materializer.active_route_count" =
-                                catalog.active_source_counts().len(),
-                            "flaggo.materializer.current_contract_count" =
-                                catalog.current_contracts().len(),
-                        },
-                        "Evidence Materializer catalog activated"
-                    );
-                    *current = catalog;
-                    *current_etag = Some(etag);
-                }
-                Err(error) => {
-                    tracing::Span::current().record("flaggo.operation.outcome", "failure");
-                    tracing::Span::current().record("flaggo.failure.category", "dependency");
-                    tracing::event!(
-                        target: INSTRUMENTATION_SCOPE,
-                        tracing::Level::WARN,
-                        {
-                            "event.name" = "flaggo.materializer.catalog.refresh_failed",
-                            "flaggo.operation.outcome" = "failure",
-                            "flaggo.failure.category" = "dependency",
-                            "flaggo.materializer.catalog_retained" =
-                                current_etag.is_some(),
-                        },
-                        "Evidence Materializer catalog activation failed: {}",
-                        error
-                    );
-                }
-            },
-            Err(error) => {
-                tracing::Span::current().record("flaggo.operation.outcome", "unavailable");
-                tracing::Span::current().record("flaggo.failure.category", "dependency");
-                tracing::event!(
-                    target: INSTRUMENTATION_SCOPE,
-                    tracing::Level::WARN,
-                    {
-                        "event.name" = "flaggo.materializer.catalog.refresh_failed",
-                        "flaggo.operation.outcome" = "unavailable",
-                        "flaggo.failure.category" = "dependency",
-                        "flaggo.materializer.catalog_retained" =
-                            current_etag.is_some(),
-                    },
-                    "Evidence Materializer catalog refresh failed: {}",
-                    error
-                );
-            }
-        }
-    }
-    .instrument(span)
-    .await;
 }

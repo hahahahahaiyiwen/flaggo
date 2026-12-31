@@ -229,7 +229,7 @@ fn decompose_traces(
                         payload: json!({
                             "event": span_event_json(event),
                             "eventIndex": event_index.to_string(),
-                            "parentSpan": if browser { span_identity.clone() } else { span_json(&span, true) }
+                            "parentSpan": span_identity
                         }),
                         identity: json!({
                             "eventName": event.name,
@@ -715,6 +715,51 @@ mod tests {
                 "spanId": "0202020202020202",
                 "traceId": "01010101010101010101010101010101"
             })
+        );
+    }
+
+    #[test]
+    fn span_event_payloads_grow_linearly_and_keep_parent_ids() {
+        let projected_bytes = |count: usize| {
+            let span = Span {
+                trace_id: vec![1; 16],
+                span_id: vec![2; 8],
+                name: "request".into(),
+                events: (0..count)
+                    .map(|index| span::Event {
+                        name: format!("event-{index:03}"),
+                        time_unix_nano: 10,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let decoded = decompose_traces(trace_request(vec![span]), Utc::now(), false);
+            let (parent, events) = decoded.candidates.split_first().unwrap();
+            assert_eq!(events.len(), count);
+            let nested = parent.payload["events"].as_array().unwrap();
+            assert_eq!(nested.len(), count);
+            for (index, event) in events.iter().enumerate() {
+                assert_eq!(event.payload["event"], nested[index]);
+                assert_eq!(event.payload["eventIndex"], index.to_string());
+                assert_eq!(event.payload["parentSpan"], parent.identity);
+            }
+            decoded
+                .candidates
+                .iter()
+                .map(|candidate| {
+                    serde_json::to_vec(&candidate.canonical_payload())
+                        .unwrap()
+                        .len()
+                })
+                .sum::<usize>()
+        };
+
+        let small = projected_bytes(64);
+        let large = projected_bytes(128);
+        assert!(
+            large <= small * 21 / 10,
+            "payload bytes: {small} -> {large}"
         );
     }
 

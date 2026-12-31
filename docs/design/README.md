@@ -88,8 +88,8 @@ documents explain the target ownership and invariants behind those contracts.
 | Contract Service | Accept immutable named versions, generate default and authored executables, and own candidate validation and activation |
 | Decision Service | Resolve the executable active for an exact requested digest and return a bounded decision without semantic request persistence |
 | OTel Ingestion | Validate OTLP transport and append complete requests to the bounded Raw OTLP Inbox before acknowledgement |
-| Evidence Materializer | Read retained inbox batches forward and persist query-ready observations, provenance, diagnostics, conflicts, catalog cache, and checkpoint |
-| Async Analysis | Read a bounded immutable evidence snapshot, persist analysis provenance, and submit Candidates without writing runtime authority |
+| Evidence Materializer | Project authorized inbox signals with first receipt times, provenance, diagnostics, conflicts and a durable checkpoint |
+| Async Analysis | Discover permitted application signals, save bounded live query results and submit Candidates without writing runtime authority |
 
 The app-local operational contracts are indexed in
 [`apps/README.md`](../../apps/README.md). Async Analysis uses the existing

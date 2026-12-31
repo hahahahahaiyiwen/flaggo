@@ -23,10 +23,14 @@ use sqlx::{
 };
 
 use crate::{
-    EVIDENCE_RESULT_FORMAT, EVIDENCE_VALUE_FORMAT, EvidenceAnalysisStore, EvidenceColumn,
-    EvidenceQueryCapabilities, EvidenceQueryRequest, EvidenceQueryResult, EvidenceQueryScope,
-    EvidenceRelation, EvidenceRelationColumn, EvidenceSourceSelector, EvidenceStoreError,
+    AuthorityScope, EVIDENCE_VALUE_FORMAT, EvidenceColumn, EvidenceQueryCapabilities,
+    EvidenceQueryLimits, EvidenceQueryRequest, EvidenceQueryResult, EvidenceRelation,
+    EvidenceRelationColumn, EvidenceSignal, EvidenceSourceSelector, EvidenceStoreError,
     EvidenceValue, EvidenceValueKind,
+    telemetry::{
+        Discovery, ExactTarget, RESULT_FORMAT, ReadError, SourceGrant, TelemetryAnalysisStore,
+        TelemetryQueryScope,
+    },
 };
 
 const COMPONENT_NAME: &str = "evidence-store";
@@ -52,6 +56,12 @@ const RELATIONS: &[EvidenceRelation] = &[EvidenceRelation {
         relation_column("payload_json", "TEXT"),
         relation_column("source_class", "TEXT"),
         relation_column("bound_contract_name", "TEXT"),
+        relation_column("contract_name", "TEXT"),
+        relation_column("service_version", "TEXT"),
+        relation_column("resource_json", "TEXT"),
+        relation_column("trace_id", "TEXT"),
+        relation_column("span_id", "TEXT"),
+        relation_column("first_inbox_unix_nano", "TEXT"),
     ],
 }];
 
@@ -87,8 +97,8 @@ const SAFE_FUNCTIONS: &[&str] = &[
 pub const SQLITE_EVIDENCE_QUERY_CAPABILITIES: EvidenceQueryCapabilities =
     EvidenceQueryCapabilities {
         dialect: "sqlite",
-        profile: "flaggo.evidence.sqlite/v1",
-        result_format: EVIDENCE_RESULT_FORMAT,
+        profile: "flaggo.telemetry.sqlite/v1",
+        result_format: RESULT_FORMAT,
         value_format: EVIDENCE_VALUE_FORMAT,
         statements: &["SELECT", "WITH (non-recursive)"],
         relations: RELATIONS,
@@ -116,6 +126,15 @@ pub const SQLITE_EVIDENCE_QUERY_CAPABILITIES: EvidenceQueryCapabilities =
 #[derive(Clone)]
 pub struct SqliteEvidenceAnalysisStore {
     pool: SqlitePool,
+    authority: AuthorityScope,
+    grants: Vec<SourceGrant>,
+}
+
+struct Page<T> {
+    columns: Vec<EvidenceColumn>,
+    rows: Vec<T>,
+    result_bytes: usize,
+    truncated: bool,
 }
 
 struct QueryCancellation(Arc<AtomicBool>);
@@ -127,7 +146,17 @@ impl Drop for QueryCancellation {
 }
 
 impl SqliteEvidenceAnalysisStore {
-    pub async fn connect(database_url: &str) -> Result<Self, EvidenceStoreError> {
+    pub async fn connect(
+        database_url: &str,
+        authority: AuthorityScope,
+        grants: Vec<SourceGrant>,
+    ) -> Result<Self, EvidenceStoreError> {
+        for grant in &grants {
+            validate_selector(grant.source())?;
+            if let SourceGrant::Browser { target, .. } = grant {
+                validate_target(target)?;
+            }
+        }
         let options = SqliteConnectOptions::from_str(database_url)
             .map_err(EvidenceStoreError::unavailable)?
             .create_if_missing(false)
@@ -167,7 +196,11 @@ impl SqliteEvidenceAnalysisStore {
                 expected: SCHEMA_VERSION,
             });
         }
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            authority,
+            grants,
+        })
     }
 
     pub async fn close(&self) {
@@ -176,29 +209,121 @@ impl SqliteEvidenceAnalysisStore {
 }
 
 #[async_trait]
-impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
+impl TelemetryAnalysisStore for SqliteEvidenceAnalysisStore {
     fn query_capabilities(&self) -> EvidenceQueryCapabilities {
         SQLITE_EVIDENCE_QUERY_CAPABILITIES
     }
 
+    async fn discover(
+        &self,
+        scope: &TelemetryQueryScope,
+        limits: EvidenceQueryLimits,
+    ) -> Result<Discovery, ReadError> {
+        let page = self.read(scope, limits,
+            "SELECT DISTINCT signal_type, instrumentation_scope, signal_name, metric_kind, metric_unit, parent_span_name
+             FROM observations ORDER BY 1,2,3,4,5,6", decode_source).await?;
+        Ok(Discovery {
+            sources: page.rows,
+            truncated: page.truncated,
+        })
+    }
+
+    async fn last_seen_unix_nano(
+        &self,
+        authority: &AuthorityScope,
+        target: &ExactTarget,
+        limits: EvidenceQueryLimits,
+    ) -> Result<Option<u64>, ReadError> {
+        let scope = TelemetryQueryScope {
+            authority: authority.clone(),
+            target: Some(target.clone()),
+            release: None,
+            source: Some(EvidenceSourceSelector {
+                signal: EvidenceSignal::Log,
+                instrumentation_scope: "@flaggo/sdk".into(),
+                signal_name: "flaggo.decision.received".into(),
+                metric_kind: None,
+                metric_unit: None,
+                parent_span_name: None,
+            }),
+        };
+        // SQLite saturates oversized unsigned event times at i64::MAX, above every accepted inbox time.
+        let page = self.read(&scope, limits,
+            "SELECT MAX(MIN(CAST(observed_at_unix_nano AS INTEGER), CAST(first_inbox_unix_nano AS INTEGER)))
+             FROM observations WHERE protocol_kind = 'decision.received' AND decision_id IS NOT NULL
+               AND observed_time_source = 'log.time_unix_nano' AND observed_at_unix_nano <> '0'",
+            |row| row.try_get::<Option<i64>,_>(0).map_err(EvidenceStoreError::unavailable)).await?;
+        page.rows[0]
+            .map(|ns| {
+                u64::try_from(ns).map_err(|_| {
+                    EvidenceStoreError::CorruptData("negative activity timestamp".into()).into()
+                })
+            })
+            .transpose()
+    }
+
     async fn query(
         &self,
-        scope: &EvidenceQueryScope,
+        scope: &TelemetryQueryScope,
         request: EvidenceQueryRequest,
-    ) -> Result<EvidenceQueryResult, EvidenceStoreError> {
-        validate_scope(scope)?;
+    ) -> Result<EvidenceQueryResult, ReadError> {
         if request.profile != SQLITE_EVIDENCE_QUERY_CAPABILITIES.profile {
             return Err(EvidenceStoreError::InvalidQuery(format!(
                 "unsupported evidence query profile '{}'; supported profile is '{}'",
                 request.profile, SQLITE_EVIDENCE_QUERY_CAPABILITIES.profile
-            )));
-        }
-        if request.limits.max_bytes == 0 {
-            return Err(EvidenceStoreError::InvalidQuery(
-                "max_bytes must be greater than zero".to_owned(),
-            ));
+            ))
+            .into());
         }
         let normalized_sql = validate_sql(&request.sql)?;
+        let page = self
+            .read(scope, request.limits, &normalized_sql, decode_row)
+            .await?;
+        let observation_ids = page
+            .rows
+            .iter()
+            .filter_map(|row| match row.get("observation_id") {
+                Some(EvidenceValue::Text { value }) if is_digest(value) => Some(value.clone()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        Ok(EvidenceQueryResult {
+            profile: request.profile,
+            normalized_sql,
+            columns: page.columns,
+            rows: page.rows,
+            observation_ids: observation_ids.into_iter().collect(),
+            result_bytes: page.result_bytes,
+            truncated: page.truncated,
+        })
+    }
+}
+
+impl SqliteEvidenceAnalysisStore {
+    async fn read<T: serde::Serialize>(
+        &self,
+        scope: &TelemetryQueryScope,
+        limits: EvidenceQueryLimits,
+        normalized_sql: &str,
+        decode: fn(&SqliteRow) -> Result<T, EvidenceStoreError>,
+    ) -> Result<Page<T>, ReadError> {
+        if self.authority != scope.authority {
+            return Err(ReadError::Denied);
+        }
+        if let Some(target) = &scope.target {
+            validate_target(target)?;
+        }
+        if let Some(source) = &scope.source {
+            validate_selector(source)?;
+        }
+        if limits.max_bytes == 0 || scope.release.as_deref() == Some("") {
+            return Err(EvidenceStoreError::InvalidQuery(
+                "positive byte budget and nonempty release required".to_owned(),
+            )
+            .into());
+        }
+        if limits.timeout.is_zero() {
+            return Err(EvidenceStoreError::QueryLimit("time").into());
+        }
         let mut builder = QueryBuilder::<Sqlite>::new(
             "WITH observations AS (
                 SELECT observation_sequence,
@@ -216,8 +341,15 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
                        protocol_kind,
                        decision_id,
                        contract_digest,
-                       CAST(payload_json AS TEXT) AS payload_json, source_class, bound_contract_name
-                FROM evidence_observations
+                       CAST(payload_json AS TEXT) AS payload_json, source_class, bound_contract_name,
+                       contract_name, service_version,
+                       json_extract(CAST(payload_json AS TEXT), '$.resource') AS resource_json,
+                       NULLIF(coalesce(json_extract(CAST(payload_json AS TEXT), '$.signal.payload.traceId'),
+                                       json_extract(CAST(payload_json AS TEXT), '$.signal.payload.parentSpan.traceId')), '') AS trace_id,
+                       NULLIF(coalesce(json_extract(CAST(payload_json AS TEXT), '$.signal.payload.spanId'),
+                                       json_extract(CAST(payload_json AS TEXT), '$.signal.payload.parentSpan.spanId')), '') AS span_id,
+                       first_inbox_unix_nano
+                FROM main.evidence_observations
                 WHERE tenant = ",
         );
         builder
@@ -225,17 +357,47 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
             .push(" AND application = ")
             .push_bind(&scope.authority.application)
             .push(" AND environment = ")
-            .push_bind(&scope.authority.environment)
-            .push(" AND (contract_digest IS NULL OR contract_digest = ")
-            .push_bind(&scope.contract_digest)
-            .push(") AND (source_class IN ('legacy-unknown','backend-reported') OR (source_class = 'browser-reported' AND bound_contract_name = ")
-            .push_bind(&scope.contract_name)
-            .push(" AND contract_digest IS NOT NULL)) AND (");
-        for (index, source) in scope.sources.iter().enumerate() {
-            if index > 0 {
-                builder.push(" OR ");
+            .push_bind(&scope.authority.environment);
+        if let Some(target) = &scope.target {
+            builder
+                .push(" AND contract_name = ")
+                .push_bind(&target.contract_name)
+                .push(" AND contract_digest = ")
+                .push_bind(&target.contract_digest);
+        }
+        if let Some(release) = &scope.release {
+            builder.push(" AND service_version = ").push_bind(release);
+        }
+        let mut allowed = false;
+        for grant in &self.grants {
+            if scope
+                .source
+                .as_ref()
+                .is_some_and(|source| source != grant.source())
+            {
+                continue;
             }
-            push_source(&mut builder, source);
+            if let SourceGrant::Browser { target, .. } = grant
+                && scope.target.as_ref().is_some_and(|filter| filter != target)
+            {
+                continue;
+            }
+            builder.push(if allowed { " OR (" } else { " AND ((" });
+            allowed = true;
+            push_source(&mut builder, grant.source());
+            match grant {
+                SourceGrant::Backend(_) => builder.push(" AND source_class = 'backend-reported'"),
+                SourceGrant::Legacy(_) => builder.push(" AND source_class = 'legacy-unknown'"),
+                SourceGrant::Browser { target, .. } => builder
+                    .push(" AND source_class = 'browser-reported' AND bound_contract_name = ")
+                    .push_bind(&target.contract_name)
+                    .push(" AND contract_digest = ")
+                    .push_bind(&target.contract_digest),
+            };
+            builder.push(")");
+        }
+        if !allowed {
+            return Err(ReadError::Denied);
         }
         builder.push("))");
         // Prepare the original projection: a subquery wrapper can silently rename duplicates.
@@ -246,13 +408,13 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
         };
         builder
             .push(" SELECT * FROM (")
-            .push(&normalized_sql)
+            .push(normalized_sql)
             .push(") AS analysis_result LIMIT ")
-            .push_bind(i64::from(request.limits.max_rows.get()) + 1);
+            .push_bind(i64::from(limits.max_rows.get()) + 1);
 
         let query = builder.build();
         let started = Instant::now();
-        let timeout = request.limits.timeout;
+        let timeout = limits.timeout;
         let cancellation = QueryCancellation(Arc::new(AtomicBool::new(false)));
         let cancelled = cancellation.0.clone();
         let future = async {
@@ -297,7 +459,6 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
             }
             let mut stream = query.fetch(&mut *connection);
             let mut rows = Vec::new();
-            let mut observation_ids = BTreeSet::new();
             let mut result_bytes = 0usize;
             let mut truncated = false;
             while let Some(row) = stream.try_next().await.map_err(|error| {
@@ -311,16 +472,11 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
                     EvidenceStoreError::unavailable(error)
                 }
             })? {
-                if rows.len() >= request.limits.max_rows.get() as usize {
+                if rows.len() >= limits.max_rows.get() as usize {
                     truncated = true;
                     break;
                 }
-                let decoded = decode_row(&row)?;
-                if let Some(EvidenceValue::Text { value }) = decoded.get("observation_id")
-                    && is_digest(value)
-                {
-                    observation_ids.insert(value.clone());
-                }
+                let decoded = decode(&row)?;
                 result_bytes = result_bytes
                     .checked_add(
                         serde_json::to_vec(&decoded)
@@ -328,46 +484,52 @@ impl EvidenceAnalysisStore for SqliteEvidenceAnalysisStore {
                             .len(),
                     )
                     .ok_or(EvidenceStoreError::QueryLimit("byte"))?;
-                if result_bytes > request.limits.max_bytes {
+                if result_bytes > limits.max_bytes {
                     return Err(EvidenceStoreError::QueryLimit("byte"));
                 }
                 rows.push(decoded);
             }
-            Ok(EvidenceQueryResult {
-                profile: request.profile.clone(),
-                normalized_sql: normalized_sql.clone(),
+            Ok(Page {
                 columns,
                 rows,
-                observation_ids: observation_ids.into_iter().collect(),
                 result_bytes,
                 truncated,
             })
         };
-        tokio::time::timeout(request.limits.timeout, future)
+        Ok(tokio::time::timeout(timeout, future)
             .await
-            .map_err(|_| EvidenceStoreError::QueryLimit("time"))?
+            .map_err(|_| EvidenceStoreError::QueryLimit("time"))??)
     }
 }
 
-fn validate_scope(scope: &EvidenceQueryScope) -> Result<(), EvidenceStoreError> {
-    // Query the exact accepted contract name, including the historical final-LF
-    // spelling. Browser bindings have a stricter admission rule; never trim here.
-    if !flaggo_contract::validation::is_decision_name(&scope.contract_name) {
+fn validate_target(target: &ExactTarget) -> Result<(), EvidenceStoreError> {
+    if !crate::is_authority_identifier(&target.contract_name) || !is_digest(&target.contract_digest)
+    {
         return Err(EvidenceStoreError::InvalidQuery(
-            "invalid contract name".into(),
-        ));
-    }
-    if scope.sources.is_empty() {
-        return Err(EvidenceStoreError::InvalidQuery(
-            "at least one contract evidence source is required".to_owned(),
-        ));
-    }
-    if !is_digest(&scope.contract_digest) {
-        return Err(EvidenceStoreError::InvalidQuery(
-            "contract digest must be a lowercase sha256 digest".to_owned(),
+            "invalid exact target".into(),
         ));
     }
     Ok(())
+}
+
+fn validate_selector(selector: &EvidenceSourceSelector) -> Result<(), EvidenceStoreError> {
+    crate::policy::validate_source(selector)
+        .map_err(|_| EvidenceStoreError::InvalidQuery("invalid source selector".into()))
+}
+
+fn decode_source(row: &SqliteRow) -> Result<EvidenceSourceSelector, EvidenceStoreError> {
+    let signal = row
+        .try_get::<&str, _>(0)
+        .map_err(EvidenceStoreError::unavailable)?;
+    Ok(EvidenceSourceSelector {
+        signal: EvidenceSignal::from_storage(signal)
+            .ok_or_else(|| EvidenceStoreError::CorruptData("invalid signal".into()))?,
+        instrumentation_scope: row.try_get(1).map_err(EvidenceStoreError::unavailable)?,
+        signal_name: row.try_get(2).map_err(EvidenceStoreError::unavailable)?,
+        metric_kind: row.try_get(3).map_err(EvidenceStoreError::unavailable)?,
+        metric_unit: row.try_get(4).map_err(EvidenceStoreError::unavailable)?,
+        parent_span_name: row.try_get(5).map_err(EvidenceStoreError::unavailable)?,
+    })
 }
 
 fn is_digest(value: &str) -> bool {

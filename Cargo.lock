@@ -931,7 +931,6 @@ dependencies = [
 name = "flaggo-evidence-materialization"
 version = "0.1.0"
 dependencies = [
- "axum",
  "chrono",
  "flaggo-contract",
  "flaggo-evidence-store",
@@ -939,12 +938,10 @@ dependencies = [
  "flaggo-raw-otlp-inbox",
  "opentelemetry-proto",
  "prost",
- "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -952,7 +949,6 @@ name = "flaggo-evidence-materializer"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "axum",
  "chrono",
  "flaggo-contract",
  "flaggo-evidence-materialization",
@@ -963,7 +959,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-proto",
  "prost",
- "reqwest",
  "serde",
  "serde_json",
  "sha2",
@@ -981,7 +976,6 @@ dependencies = [
  "async-trait",
  "chrono",
  "flaggo-contract",
- "flaggo-contract-store",
  "flaggo-raw-otlp-inbox",
  "futures-util",
  "serde",

@@ -6,7 +6,8 @@ use flaggo_analysis_application::CapabilityFactory;
 use flaggo_analysis_domain::{AnalysisContract, AnalysisError, AttemptContext};
 use flaggo_analysis_execution::local::{LocalPythonExecution, PythonConfig};
 use flaggo_analysis_workspace::{LocalWorkspaceProvider, WorkspaceLease};
-use flaggo_evidence_store::{EvidenceAnalysisStore, EvidenceQueryLimits};
+use flaggo_evidence_store::EvidenceQueryLimits;
+use flaggo_evidence_store::telemetry::TelemetryAnalysisStore;
 
 use crate::{Clock, ContractService};
 
@@ -15,7 +16,7 @@ pub struct LocalCapabilityFactory(CapabilityFactory);
 impl LocalCapabilityFactory {
     pub fn new(
         contracts: Arc<dyn ContractService>,
-        evidence: Arc<dyn EvidenceAnalysisStore>,
+        evidence: Arc<dyn TelemetryAnalysisStore>,
         limits: EvidenceQueryLimits,
         clock: Arc<dyn Clock>,
         python: PythonConfig,

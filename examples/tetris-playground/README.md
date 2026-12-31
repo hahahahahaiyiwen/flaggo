@@ -570,7 +570,7 @@ The successful cycles were `8bb9ee4b-15c2-4c05-8111-019d170dfc10` and
 both captured watermark `784` under the former frozen-snapshot implementation;
 these are historical verification records, not the current live-query contract.
 The local launcher configuration is defined in
-`local-stack.mjs`: materializer polling `25ms`, catalog refresh `1s`, analysis
+`local-stack.mjs`: materializer polling `25ms`, analysis
 polling `250ms`, one agent, Contract Service activation polling `250ms`, and
 internal metric export `500ms`. Application OTLP collection remains `5s`.
 

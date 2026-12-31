@@ -32,7 +32,7 @@ Ingestion against an isolated SQLite database, then reads the authority-free
 contract definitions listed in `flaggo.deploy.json`. Deployment injects the
 manifest authority into each complete contract before the Contract Service
 computes its immutable digest. After deployment, the command starts Evidence
-Materializer with the deployed catalog, binds the returned authority-bound
+Materializer independently of Contract Service, binds the returned authority-bound
 digest into a generated `flaggo.runtime-config/v2` document, and gives that one
 configuration to the decision client and all three telemetry providers before
 starting the game. The manifest authority is
@@ -474,11 +474,11 @@ Inbox batch, and must create durable observations and origin provenance without
 conflicts. Its structured startup and commit events must expose the expected
 checkpoint, pending-batch lag, oldest pending age, newest evidence timestamp,
 and evidence freshness. After stopping the writers, a Rust assertion reads
-those rows through the production Evidence Store API and requires exactly the
-four catalog-selected gauge sources plus all expected exact-digest built-in
-decision observations. It verifies authority, source shape, materializer
+those rows through the production Evidence Store API and checks the four
+experience gauges and all expected exact-digest SDK receipts alongside
+ordinary telemetry. It verifies authority, source shape, materializer
 versions, content digests, contract/executable provenance, rule results, and
-session-and-exposure joins while rejecting any unselected source. It deduplicates
+session-and-exposure joins using decision input snapshots. It deduplicates
 immutable windows, checks nonoverlap and exact game-clock duration, reconstructs
 time-weighted balance and count totals against actual episode results, and
 requires one completion marker per episode.

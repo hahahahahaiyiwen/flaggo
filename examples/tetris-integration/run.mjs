@@ -66,12 +66,9 @@ async function runIntegration(lifecycle) {
     host: materializer,
     startup: materializerStartup,
   } = await hosts.startEvidenceMaterializer();
-  assert.equal(materializerStartup.activeRoutes, 4);
-  assert.equal(materializerStartup.currentContracts, 1);
   assert.deepEqual(materializerStartup.evidenceStore, {
     conflictCount: 0,
     diagnosticCount: 0,
-    hasCachedCatalog: true,
     observationCount: 0,
     provenanceCount: 0,
   });
@@ -369,11 +366,6 @@ async function runIntegration(lifecycle) {
   const {
     startup: reopenedEvidence,
   } = await restartedHosts.startEvidenceMaterializer();
-  assert.equal(reopenedEvidence.activeRoutes, materializerStartup.activeRoutes);
-  assert.equal(
-    reopenedEvidence.currentContracts,
-    materializerStartup.currentContracts,
-  );
   assert.deepEqual(reopenedEvidence.evidenceStore, {
     conflictCount:
       materializerStartup.evidenceStore.conflictCount
@@ -381,7 +373,6 @@ async function runIntegration(lifecycle) {
     diagnosticCount:
       materializerStartup.evidenceStore.diagnosticCount
       + materializedEvidence.diagnosticsCreated,
-    hasCachedCatalog: true,
     observationCount:
       materializerStartup.evidenceStore.observationCount
       + materializedEvidence.observationsCreated,

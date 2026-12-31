@@ -196,9 +196,9 @@ explicit versioned profile selection, canonical cells, saved scope/read/limit
 metadata and Python/deterministic consumers. Ingestion now commits the unchanged
 payload with `flaggo.otlp.authorization/v1` producer/scope metadata only after
 every Resource has been authorized. Replay rechecks that envelope. Portable
-projection fencing (retained in `flaggo.evidence.projection/v3`) uses durable monotonic claim
-replacement and expected-checkpoint comparison are checked in the same
-transaction as every projection. Catalog updates check the same claim.
+projection fencing (`flaggo.evidence.projection/v4`) uses durable monotonic claim
+replacement and expected-checkpoint comparison in the same transaction as
+each projection and its first inbox receipt time.
 Starting a local materializer explicitly replaces ownership; a stale worker
 fails closed rather than reacquiring on each poll. This is ordered replacement,
 not hosted time-expiring lease or failover qualification.
@@ -217,7 +217,7 @@ Hosted empty-batch acceptance still requires row/metadata capacity protections,
 not payload-byte quota alone.
 
 [Evidence Store policy exports](../../../modules/evidence-store/README.md#shared-projection-policy)
-now share catalog/commit/observation validation, identity verification and
+now share commit/observation validation, identity verification and
 insert/duplicate/conflict planning without SQLx. Accepted-observation lookup is
 by logical source ID **alone**, preserving dedup/conflict across producer versions;
 decoder/identity/projection versions remain inputs to the unchanged conflict hash,
@@ -257,13 +257,10 @@ $env:FLAGGO_CONTRACT_DATABASE_PATH = "<existing local database file>"
 cargo run -p flaggo-contract-service -- --migrate-v3-to-v4
 $env:FLAGGO_DATABASE_URL = "<SQLite URL for that same file>"
 cargo run -p flaggo-otel-ingestion -- --migrate-v1-to-v2
-cargo run -p flaggo-evidence-materializer -- --migrate-v4-to-v5
-cargo run -p flaggo-evidence-materializer -- --migrate-v5-to-v6
 ```
 
-Evidence schema 5 adds ownership metadata; schema 6 adds source class and bound
-contract name. Existing observations remain legacy-unknown, with no bound name.
-Neither migration rehashes observations, moves checkpoints or replays batches.
+Evidence schema 7 requires a fresh store; old projection times cannot reconstruct
+durable inbox receipt times.
 The first operation atomically migrates contract schema 3 and executable schema
 4/5 to 4/6, deriving scope from existing accepted content. It preserves exact
 artifact/provenance bytes, digests, timestamps and lifecycle state; any invalid
@@ -305,10 +302,10 @@ abandoned. New workspaces use the `flaggo.workspace/v2` full-resource hash domai
 | Shared authority policy | `flaggo.authority.policy/v1`: SQLx-free transition plans and persisted-artifact validation; `flaggo.authority-policy-conformance/v1` corpus and adapter parity |
 | Security capability | `flaggo.security.resource/v1`, independently injected policy; retained OTLP authorization v1 (unclassified) or v2 (trusted source and exact browser record bindings) |
 | OTLP profile | `flaggo.otlp-http` **2.0.0**; standard OTLP payloads/endpoints, whole-batch authorization, explicitly local numeric defaults |
-| Reusable fixture revision | `flaggo.authority-conformance/v3` (C07 namespace and C03-C05), `flaggo.admission-conformance/v2` (C04/C10 digest admission/recovery), `flaggo.evidence-conformance/v3` (local C08/C09/C11 plus projection fencing outcomes) |
+| Reusable fixture revision | `flaggo.authority-conformance/v3` (C07 namespace and C03-C05), `flaggo.admission-conformance/v2` (C04/C10 digest admission/recovery), `flaggo.evidence-conformance/v4` (local C08/C09/C11 plus projection fencing outcomes) |
 | Canonical/runtime corpus | `flaggo.canonical-conformance/v1`, `flaggo.runtime-conformance/v1`; shared canonical/evaluator cases and injectable exact-reader/cache/failure scenarios |
-| Projection capability | `flaggo.evidence.projection/v3`, explicit ordered claim replacement, atomic epoch/checkpoint preconditions, [receiver-attested source isolation](../../../modules/evidence-store/README.md#receiver-attested-evidence) |
-| Evidence query | Explicit `flaggo.evidence.sqlite/v1` selection and `flaggo.evidence.query-result/v2` exact-scope saved artifacts; historical v1 remains readable. Provider SQL semantics are labelled, not arbitrary-SQL portable |
+| Projection capability | `flaggo.evidence.projection/v4`, explicit ordered claim replacement, atomic epoch/checkpoint preconditions, [receiver-attested source isolation](../../../modules/evidence-store/README.md#receiver-attested-evidence) |
+| Evidence query | Explicit `flaggo.telemetry.sqlite/v1` selection and `flaggo.telemetry.query-result/v1` application-scoped artifacts. Provider SQL semantics are labelled, not arbitrary-SQL portable |
 | Canonical evidence cells | `flaggo.evidence.value/v1` integrated into typed rows, Python/agent guidance and deterministic consumers |
 | Workspace/execution | `flaggo.workspace/v2`, `flaggo.execution/v1`, `flaggo.workspace-conformance/v1`; local fenced publication, durable execution reconciliation and explicit trusted-local Python profile |
 | First hosted slice | Not qualified: private identity/distributed adapters, isolation and actual multi-host scenarios remain required |

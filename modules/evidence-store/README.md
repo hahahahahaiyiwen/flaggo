@@ -1,17 +1,16 @@
 # Evidence contracts and local SQLite adapters
 
-`EvidenceStore` owns semantic projection commits, deduplication/conflict effects,
-diagnostics and the forward checkpoint. `EvidenceAnalysisStore` owns authorized
+`TelemetryProjectionStore` owns semantic projection commits, deduplication/conflict effects,
+diagnostics and the forward checkpoint. `TelemetryAnalysisStore` owns authorized
 live scoped reads. Their public DTOs and errors can be consumed with
 `default-features = false`, without SQLx, the SQLite query parser or local
 execution dependencies. The default `sqlite` feature keeps both local adapters.
 
-## Staged application telemetry
+## Application telemetry
 
-[#112's worker contracts](src/telemetry.rs) are available without SQLite.
-They replace the catalog-dependent projection and `EvidenceQueryScope` at
-cutover; the shipped adapters below do not implement them yet. There is no
-public SQL endpoint.
+The [worker contracts](src/telemetry.rs) are available without SQLite.
+`SqliteEvidenceStore` implements projection and `EvidenceStore` inspection;
+`SqliteEvidenceAnalysisStore` implements application reads. There is no public SQL endpoint.
 
 ### Projection
 
@@ -39,8 +38,10 @@ and saved results remain subject to their respective retention policies.
 
 ### Analysis reads
 
-The host binds `TelemetryAnalysisStore` to trusted application and source
-permissions. `TelemetryQueryScope` requires `(tenant, application, environment)`
+The host passes one `AuthorityScope` and explicit `SourceGrant` entries to
+`SqliteEvidenceAnalysisStore::connect`. `Backend` and `Legacy` each grant
+one full source selector for that origin only. `Browser` pairs one selector
+with an exact target. `TelemetryQueryScope` requires `(tenant, application, environment)`
 only. Optional filters intersect: a full `EvidenceSourceSelector` (including
 instrumentation scope and signal-specific fields), `release` (exact nonempty
 `service.version`) and `target` (both name and accepted digest). A filter
@@ -60,7 +61,7 @@ with no matches. Invalid requests, timeouts and unavailable stores return
 | --- | --- |
 | `query_capabilities` | Advertised profile, formats, relations, functions and semantics. No implicit profile selection. |
 | `discover` | Distinct visible source selectors and truncation flag, without requiring prior knowledge of names. |
-| `query` | Live bounded read of visible observations. The staged `flaggo.telemetry.sqlite/v1` profile retains the current read-only SQLite subset and observation columns, adding `contract_name`, `service_version`, `resource_json`, `trace_id`, `span_id` and `first_inbox_unix_nano` (decimal text). Unavailable context is NULL. |
+| `query` | Live bounded read of visible observations. `flaggo.telemetry.sqlite/v1` exposes the read-only SQLite subset and observation columns including `contract_name`, `service_version`, `resource_json`, `trace_id`, `span_id` and `first_inbox_unix_nano` (decimal text). Unavailable context is NULL. |
 | `last_seen_unix_nano` | For one accepted scoped target, the latest qualifying instant or `None`. No decision about scheduling or write authority. |
 
 Use positive row, byte and deadline bounds. For discovery count compact
@@ -91,12 +92,11 @@ clocks. At hour 24 only R1 goes quiet; at hour 25 it resumes.
 
 ## Shipped projection
 
-`flaggo.evidence.projection/v3` retains the durable ownership epoch and expected
+`flaggo.evidence.projection/v4` retains the durable ownership epoch and expected
 previous checkpoint. The SQLite adapter checks them inside the projection
-transaction; catalog updates use the same epoch. Schema 5 adds ownership
-metadata through the explicit materializer `--migrate-v4-to-v5` command, without
-rewriting or replaying existing evidence. Ordered claim replacement is not a
-time-expiring distributed lease.
+transaction. Ordered claim replacement is not a time-expiring distributed lease.
+Schema 7 requires a fresh database. Earlier stores lack first receipt time;
+opening them fails rather than synthesizing timestamps or replaying old data.
 
 ## Receiver-attested evidence
 
@@ -104,10 +104,6 @@ The local receiver still writes `flaggo.otlp.authorization/v1`: a producer and
 authorized Resource scopes, **not** a browser/backend classification. Existing
 observations and v1 projections are `legacy-unknown`, with unchanged IDs.
 Absent authorization on a historical raw batch is still rejected, not projected.
-Stop old readers/writers and explicitly migrate evidence schema 5 with
-`--migrate-v5-to-v6` before writing classified batches. Migration does not
-replay, rehash, infer trust, or change checkpoints. Old binaries do not read v2
-envelopes; upgrade inbox consumers before enabling classified ingress.
 
 A trusted receiver can construct `OtlpAuthorizationEnvelope::classified` with
 `ReportedSource::BackendReported` or `BrowserReported { records }` after checking
@@ -133,18 +129,17 @@ are namespaced by class, scoped name and digest; backend IDs by class. This
 precedes logical lookup for explicit, native, and content-derived IDs. Producer
 secrets/IDs and software versions are not identity inputs. Retrying v1 bytes
 with newly attested classification is a different observation, not promotion.
-Browser span payloads omit nested events; event payloads include parent IDs, not
-the parent payload or siblings. Scoped readers must enforce the existing
+Backend and legacy span payloads retain the full event array. Browser spans
+omit it because each event has its own binding. For every origin, a span-event
+payload contains only the event, its index and the parent's trace and span IDs,
+not the parent payload or siblings. Scoped readers must enforce the existing
 authority/source/digest restrictions **and** exact browser contract name/digest
 before evaluating user SQL. The SQLite relation exposes `source_class` and
 `bound_contract_name`; unbound backend/legacy application evidence retains its
 original source-based visibility. Filter `source_class = 'backend-reported'`
 when a question specifically requires backend evidence.
 
-Live query scope uses the accepted contract's exact name bytes, including the
-legacy final-LF spelling. It is never trimmed or aliased. New browser bindings
-require whole-string identifiers (no final LF); legacy/backend evidence remains
-readable for an existing contract even when it cannot receive new browser evidence.
+Exact filters and browser bindings require whole-string identifiers (no final LF).
 Adapters reading retained envelopes should call `validate_retained_shape`, not
 the stricter append-time `validate`; replay diagnoses historical binding failures.
 
@@ -153,8 +148,7 @@ is exported as `flaggo_core_conformance::evidence::BROWSER_RECORD_BINDINGS_V1`.
 Use `payload` as the unchanged traces export. In each case select the listed
 indexes from the original envelope's records; when indicated, clear the record's
 attributes at the JSON Pointer. `receiverTargets` describes extraction only
-(a receiver still checks grants); `projectionCount` assumes both trace routes
-are declared. Missing/swapped retained bindings are detectable even with a
+(a receiver still checks grants). Missing/swapped retained bindings are detectable even with a
 valid payload because each event independently names its exact version.
 
 ## Shared projection policy
@@ -163,7 +157,6 @@ The following root exports are available with `default-features = false`;
 SQLite reuses the same rules rather than maintaining adapter-specific policy:
 
 ```rust
-validate_catalog(&StoredContractCatalog) -> Result<(), EvidenceStoreError>
 validate_commit(&EvidenceMaterializationCommit) -> Result<(), EvidenceStoreError>
 validate_observation(&EvidenceObservation) -> Result<(), EvidenceStoreError>
 verify_observation_identity(&EvidenceObservation, &EvidenceObservation)
@@ -209,7 +202,7 @@ the existing C09 adapter scenarios and SQLite parity tests remain separate.
 
 ## Query profiles
 
-Queries explicitly select `flaggo.evidence.sqlite/v1`. Results use
+Queries explicitly select `flaggo.telemetry.sqlite/v1`. Results use
 `EvidenceValue` [canonical cells and the versioned saved-result envelope](../../docs/design/contracts/EVIDENCE_VALUES.md).
 Provider type strings remain diagnostic metadata, separate from canonical
 column kinds. Unknown expression types remain `variant`, including empty

@@ -28,10 +28,11 @@ use flaggo_async_analysis::{
     AnalysisCoordinator, Clock, ContractService, CoordinatorConfig, CoordinatorRunOutcome,
     local_capabilities::LocalCapabilityFactory,
 };
+use flaggo_evidence_store::telemetry::*;
 use flaggo_evidence_store::{
-    EvidenceAnalysisStore, EvidenceColumn, EvidenceQueryCapabilities, EvidenceQueryLimits,
-    EvidenceQueryRequest, EvidenceQueryResult, EvidenceQueryScope, EvidenceStoreError,
-    EvidenceValue, EvidenceValueKind, SQLITE_EVIDENCE_QUERY_CAPABILITIES,
+    AuthorityScope, EvidenceColumn, EvidenceQueryCapabilities, EvidenceQueryLimits,
+    EvidenceQueryRequest, EvidenceQueryResult, EvidenceValue, EvidenceValueKind,
+    SQLITE_EVIDENCE_QUERY_CAPABILITIES,
 };
 use serde_json::{Value, json};
 
@@ -120,16 +121,36 @@ struct FakeEvidenceStore {
 }
 
 #[async_trait]
-impl EvidenceAnalysisStore for FakeEvidenceStore {
+impl TelemetryAnalysisStore for FakeEvidenceStore {
+    async fn discover(
+        &self,
+        _: &TelemetryQueryScope,
+        _: EvidenceQueryLimits,
+    ) -> Result<Discovery, ReadError> {
+        Ok(Discovery {
+            sources: vec![],
+            truncated: false,
+        })
+    }
+
+    async fn last_seen_unix_nano(
+        &self,
+        _: &AuthorityScope,
+        _: &ExactTarget,
+        _: EvidenceQueryLimits,
+    ) -> Result<Option<u64>, ReadError> {
+        unreachable!()
+    }
+
     fn query_capabilities(&self) -> EvidenceQueryCapabilities {
         SQLITE_EVIDENCE_QUERY_CAPABILITIES
     }
 
     async fn query(
         &self,
-        _scope: &EvidenceQueryScope,
+        _scope: &TelemetryQueryScope,
         _request: EvidenceQueryRequest,
-    ) -> Result<EvidenceQueryResult, EvidenceStoreError> {
+    ) -> Result<EvidenceQueryResult, ReadError> {
         self.queries.fetch_add(1, Ordering::Relaxed);
         Ok(EvidenceQueryResult {
             profile: SQLITE_EVIDENCE_QUERY_CAPABILITIES.profile.to_owned(),

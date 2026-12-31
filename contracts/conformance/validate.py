@@ -1840,7 +1840,8 @@ def validate_evidence_corpora(registry: Registry, rep: Report) -> set[Path]:
         "saved evidence row-byte accounting differs from the profile",
     )
     query = load_json(query_path)
-    rep.check(query["profile"] == result["profile"], "query and result profiles disagree")
+    telemetry_result = load_json(FIXTURES_DIR / "telemetry-v2" / "saved-result.json")
+    rep.check(query["profile"] == telemetry_result["profile"], "query and result profiles disagree")
     required = {
         "source-time-filter", "ordered-projection", "grouped-count", "json-extraction",
         "named-cte", "empty-with-types", "int64-extremes", "numeric-looking-text",

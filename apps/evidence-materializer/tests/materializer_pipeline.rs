@@ -1,3 +1,4 @@
+use flaggo_evidence_store::telemetry::*;
 use std::{
     num::{NonZeroU16, NonZeroU32},
     str::FromStr,
@@ -6,12 +7,11 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
-use flaggo_evidence_materializer::{CompiledContractCatalog, EvidenceMaterializer, decode_batch};
+use flaggo_evidence_materializer::{EvidenceMaterializer, decode_batch};
 use flaggo_evidence_store::{
-    AuthorityScope, EvidenceAnalysisStore, EvidenceMaterializationCommit, EvidenceQueryLimits,
-    EvidenceQueryRequest, EvidenceQueryScope, EvidenceSignal, EvidenceSourceSelector,
-    EvidenceStore, ForwardMaterializationKey, MaterializerVersions, SqliteEvidenceAnalysisStore,
-    SqliteEvidenceStore,
+    AuthorityScope, EvidenceMaterializationCommit, EvidenceQueryLimits, EvidenceQueryRequest,
+    EvidenceSignal, EvidenceSourceSelector, EvidenceStore, ForwardMaterializationKey,
+    MaterializerVersions, SqliteEvidenceAnalysisStore, SqliteEvidenceStore,
 };
 use flaggo_raw_otlp_inbox::{
     DEFAULT_OTLP_PROFILE_VERSION, InboxClock, NewRawOtlpBatch, OtlpProfileVersion, OtlpSignal,
@@ -54,7 +54,6 @@ async fn retained_non_exact_browser_name_is_diagnosed_and_checkpointed() {
     )
     .await
     .unwrap();
-    let catalog = compile_catalog(CONTRACT_DIGEST_ONE, evidence_sources());
     let original: serde_json::Value = serde_json::from_str(corpus).unwrap();
     for (name, valid) in [("alpha\n".to_owned(), false), ("a".repeat(128), true)] {
         let changed: serde_json::Value = serde_json::from_str(
@@ -111,13 +110,53 @@ async fn retained_non_exact_browser_name_is_diagnosed_and_checkpointed() {
             assert_eq!(decoded.candidate_count(), 0);
             assert_eq!(decoded.diagnostics[0].code, "otlp.authorization_failed");
         }
-        let committed = materializer.run_once(&catalog).await.unwrap();
+        let committed = materializer.run_once().await.unwrap();
         assert_eq!(committed.observations_created, if valid { 3 } else { 0 });
         assert_eq!(committed.diagnostics_created, u64::from(!valid));
         assert_eq!(
             materializer.inspect().await.unwrap().checkpoint_batch_id,
             Some(receipt.inbox_batch_id.get())
         );
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn browser_receipts_require_the_attested_name_and_digest() {
+    let fixture = Fixture::new().await;
+    fixture
+        .append_logs(OtlpWireEncoding::ProtobufJson, vec![valid_decision_log()])
+        .await;
+    let mut batch = fixture
+        .inbox
+        .read_after(None, NonZeroU16::new(1).unwrap())
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let corpus: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../contracts/fixtures/browser-record-bindings-v1.json"
+    ))
+    .unwrap();
+    let mut envelope = corpus["authorization"].clone();
+    envelope["source"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    for (name, digest, valid) in [
+        ("other", CONTRACT_DIGEST_ONE, false),
+        ("demo.contract", CONTRACT_DIGEST_TWO, false),
+        ("demo.contract", CONTRACT_DIGEST_ONE, true),
+    ] {
+        let binding = &mut envelope["source"]["records"][0];
+        binding["resource"]["name"] = json!(name);
+        binding["contractDigest"] = json!(digest);
+        batch.authorization = Some(serde_json::from_value(envelope.clone()).unwrap());
+        let decoded = decode_batch(&batch);
+        assert_eq!(decoded.candidate_count(), usize::from(valid));
+        if !valid {
+            assert_eq!(decoded.diagnostics[0].code, "otlp.authorization_failed");
+        }
     }
     fixture.close().await;
 }
@@ -138,7 +177,6 @@ async fn ordered_browser_bindings_survive_replay_and_scoped_queries() {
     )
     .await
     .unwrap();
-    let catalog = compile_catalog(CONTRACT_DIGEST_ONE, evidence_sources());
     let append = |payload, authorization| {
         fixture.inbox.append(NewRawOtlpBatch::new(
             OtlpSignal::Traces,
@@ -186,7 +224,7 @@ async fn ordered_browser_bindings_survive_replay_and_scoped_queries() {
             "{case}"
         );
         append(payload, envelope).await.unwrap();
-        let committed = materializer.run_once(&catalog).await.unwrap();
+        let committed = materializer.run_once().await.unwrap();
         assert_eq!(committed.observations_created, expected, "{case}");
         assert_eq!(committed.diagnostics_created, u64::from(expected == 0));
     }
@@ -203,7 +241,7 @@ async fn ordered_browser_bindings_survive_replay_and_scoped_queries() {
     for envelope in [backend, test_authorization()] {
         append(payload.clone(), envelope.clone()).await.unwrap();
         append(payload.clone(), envelope).await.unwrap();
-        let committed = materializer.run_once(&catalog).await.unwrap();
+        let committed = materializer.run_once().await.unwrap();
         assert_eq!(
             (
                 committed.observations_created,
@@ -257,34 +295,52 @@ async fn ordered_browser_bindings_survive_replay_and_scoped_queries() {
         "sqlite://{}",
         fixture._directory.path().join("telemetry.db").display()
     );
-    let reader = SqliteEvidenceAnalysisStore::connect(&url).await.unwrap();
     for expected in corpus["expectedBrowserOrdinalsByExactScope"]
         .as_array()
         .unwrap()
     {
-        let query_scope = EvidenceQueryScope {
+        let query_scope = TelemetryQueryScope {
             authority: authority("local", "test-app", "test-env"),
+            source: None,
+            target: None,
+            release: None,
+        };
+        let target = ExactTarget {
             contract_name: expected["contractName"].as_str().unwrap().into(),
             contract_digest: expected["contractDigest"].as_str().unwrap().into(),
-            sources: [
-                (EvidenceSignal::Span, "demo.operation", None),
-                (
-                    EvidenceSignal::SpanEvent,
-                    "demo.event",
-                    Some("demo.operation"),
-                ),
-            ]
-            .into_iter()
-            .map(|(signal, name, parent)| EvidenceSourceSelector {
-                signal,
-                instrumentation_scope: "demo.traces".into(),
-                signal_name: name.into(),
-                metric_kind: None,
-                metric_unit: None,
-                parent_span_name: parent.map(str::to_owned),
-            })
-            .collect(),
         };
+        let grants = [
+            (EvidenceSignal::Span, "demo.operation", None),
+            (
+                EvidenceSignal::SpanEvent,
+                "demo.event",
+                Some("demo.operation"),
+            ),
+        ]
+        .into_iter()
+        .map(|(signal, name, parent)| EvidenceSourceSelector {
+            signal,
+            instrumentation_scope: "demo.traces".into(),
+            signal_name: name.into(),
+            metric_kind: None,
+            metric_unit: None,
+            parent_span_name: parent.map(str::to_owned),
+        })
+        .flat_map(|source| {
+            [
+                SourceGrant::Backend(source.clone()),
+                SourceGrant::Legacy(source.clone()),
+                SourceGrant::Browser {
+                    source,
+                    target: target.clone(),
+                },
+            ]
+        })
+        .collect();
+        let reader =
+            SqliteEvidenceAnalysisStore::connect(&url, query_scope.authority.clone(), grants)
+                .await
+                .unwrap();
         let result = reader
             .query(
                 &query_scope,
@@ -326,8 +382,53 @@ async fn ordered_browser_bindings_survive_replay_and_scoped_queries() {
                 })
                 .collect::<Vec<_>>()
         );
+        reader.close().await;
     }
-    reader.close().await;
+    let source = EvidenceSourceSelector {
+        signal: EvidenceSignal::Span,
+        instrumentation_scope: "demo.traces".into(),
+        signal_name: "demo.operation".into(),
+        metric_kind: None,
+        metric_unit: None,
+        parent_span_name: None,
+    };
+    let mut filter = TelemetryQueryScope {
+        authority: authority("local", "test-app", "test-env"),
+        source: Some(source.clone()),
+        target: Some(ExactTarget {
+            contract_name: "demo.contract".into(),
+            contract_digest: CONTRACT_DIGEST_TWO.into(),
+        }),
+        release: None,
+    };
+    let browser = SqliteEvidenceAnalysisStore::connect(
+        &url,
+        filter.authority.clone(),
+        vec![SourceGrant::Browser {
+            source,
+            target: ExactTarget {
+                contract_name: "demo.contract".into(),
+                contract_digest: CONTRACT_DIGEST_ONE.into(),
+            },
+        }],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        browser.discover(&filter, read_limits()).await,
+        Err(ReadError::Denied)
+    ));
+    filter.target = None;
+    assert_eq!(
+        browser
+            .discover(&filter, read_limits())
+            .await
+            .unwrap()
+            .sources
+            .len(),
+        1
+    );
+    browser.close().await;
     fixture.close().await;
 }
 
@@ -375,7 +476,6 @@ async fn materialized_numeric_attributes_support_sql_eligibility_without_casts()
         .into_iter()
         .map(|batch| batch.payload)
         .collect();
-    let catalog = log_contract_catalog(CONTRACT_DIGEST_ONE);
     let materializer = EvidenceMaterializer::new(
         fixture.inbox.clone(),
         fixture.store.clone(),
@@ -383,29 +483,33 @@ async fn materialized_numeric_attributes_support_sql_eligibility_without_casts()
     )
     .await
     .unwrap();
-    let committed = materializer.run_once(&catalog).await.unwrap();
+    let committed = materializer.run_once().await.unwrap();
     assert_eq!(committed.observations_created, 3);
     assert_eq!(committed.duplicate_observations, 3);
     let database_url = format!(
         "sqlite://{}",
         fixture._directory.path().join("telemetry.db").display()
     );
-    let reader = SqliteEvidenceAnalysisStore::connect(&database_url)
-        .await
-        .unwrap();
-    let scope = EvidenceQueryScope {
-        contract_name: "latency".into(),
+    let scope = TelemetryQueryScope {
+        target: None,
+        release: None,
         authority: authority("local", "test-app", "test-env"),
-        contract_digest: CONTRACT_DIGEST_ONE.to_owned(),
-        sources: vec![EvidenceSourceSelector {
+        source: Some(EvidenceSourceSelector {
             signal: EvidenceSignal::Log,
             instrumentation_scope: "demo.logs".to_owned(),
             signal_name: "demo.latency".to_owned(),
             metric_kind: None,
             metric_unit: None,
             parent_span_name: None,
-        }],
+        }),
     };
+    let reader = SqliteEvidenceAnalysisStore::connect(
+        &database_url,
+        scope.authority.clone(),
+        vec![SourceGrant::Legacy(scope.source.clone().unwrap())],
+    )
+    .await
+    .unwrap();
     let result = reader.query(&scope, EvidenceQueryRequest {
         profile: reader.query_capabilities().profile.to_owned(),
         sql: "SELECT
@@ -543,7 +647,6 @@ async fn decodes_original_protobuf_field_names_for_every_signal() {
 #[tokio::test]
 async fn timestamp_less_duplicate_deliveries_create_no_duplicate_provenance() {
     let fixture = Fixture::new().await;
-    let catalog = contract_catalog(CONTRACT_DIGEST_ONE);
     let materializer = EvidenceMaterializer::new(
         fixture.inbox.clone(),
         fixture.store.clone(),
@@ -551,14 +654,6 @@ async fn timestamp_less_duplicate_deliveries_create_no_duplicate_provenance() {
     )
     .await
     .unwrap();
-    materializer
-        .activate_catalog(
-            &catalog,
-            "\"catalog-before-delivery\"".to_owned(),
-            Utc::now(),
-        )
-        .await
-        .unwrap();
 
     fixture
         .append_timestamp_less_signals(OtlpWireEncoding::Protobuf)
@@ -574,7 +669,7 @@ async fn timestamp_less_duplicate_deliveries_create_no_duplicate_provenance() {
         .append_timestamp_less_signals(OtlpWireEncoding::Protobuf)
         .await;
 
-    let result = materializer.run_once(&catalog).await.unwrap();
+    let result = materializer.run_once().await.unwrap();
     assert_eq!(result.batches_read, 6);
     assert_eq!(result.observations_created, 4);
     assert_eq!(result.duplicate_observations, 4);
@@ -605,10 +700,9 @@ async fn timestamp_less_duplicate_deliveries_create_no_duplicate_provenance() {
 }
 
 #[tokio::test]
-async fn materializes_protocol_and_selected_telemetry_with_conflict_rejection() {
+async fn materializes_protocol_and_unmapped_telemetry_with_conflict_rejection() {
     let fixture = Fixture::new().await;
     let authority = authority("local", "test-app", "test-env");
-    let catalog_one = contract_catalog(CONTRACT_DIGEST_ONE);
     let materializer = EvidenceMaterializer::new(
         fixture.inbox.clone(),
         fixture.store.clone(),
@@ -616,10 +710,6 @@ async fn materializes_protocol_and_selected_telemetry_with_conflict_rejection() 
     )
     .await
     .unwrap();
-    materializer
-        .activate_catalog(&catalog_one, "\"catalog-one\"".to_owned(), Utc::now())
-        .await
-        .unwrap();
 
     fixture
         .append_logs(
@@ -640,14 +730,14 @@ async fn materializes_protocol_and_selected_telemetry_with_conflict_rejection() 
         .await;
     fixture.append_traces(OtlpWireEncoding::ProtobufJson).await;
 
-    let first = materializer.run_once(&catalog_one).await.unwrap();
+    let first = materializer.run_once().await.unwrap();
     assert_eq!(first.batches_read, 4);
     assert_eq!(first.observations_created, 6);
     assert_eq!(first.diagnostics_created, 2);
     assert_eq!(first.conflicts_created, 1);
     assert_eq!(first.provenance_created, 6);
 
-    let no_work = materializer.run_once(&catalog_one).await.unwrap();
+    let no_work = materializer.run_once().await.unwrap();
     assert_eq!(no_work.batches_read, 0);
 
     let observations = fixture
@@ -669,36 +759,16 @@ async fn materializes_protocol_and_selected_telemetry_with_conflict_rejection() 
         Some(CONTRACT_DIGEST_ONE)
     );
 
-    let catalog_two = contract_catalog(CONTRACT_DIGEST_TWO);
-    materializer
-        .activate_catalog(&catalog_two, "\"catalog-two\"".to_owned(), Utc::now())
-        .await
-        .unwrap();
-
-    let deactivated = CompiledContractCatalog::empty();
-    materializer
-        .activate_catalog(&deactivated, "\"catalog-empty\"".to_owned(), Utc::now())
-        .await
-        .unwrap();
-    let mut inactive_log = application_log();
-    inactive_log.time_unix_nano = 2_000;
-    inactive_log.observed_time_unix_nano = 2_001;
+    let mut unmapped = application_log();
+    unmapped.event_name = "unknown.event".into();
+    unmapped.time_unix_nano = 2_000;
+    unmapped.observed_time_unix_nano = 2_001;
     fixture
-        .append_logs(OtlpWireEncoding::ProtobufJson, vec![inactive_log])
+        .append_logs(OtlpWireEncoding::ProtobufJson, vec![unmapped])
         .await;
-    let inactive = materializer.run_once(&deactivated).await.unwrap();
-    assert_eq!(inactive.batches_read, 1);
-    assert_eq!(inactive.observations_created, 0);
-
-    let log_only = log_contract_catalog(CONTRACT_DIGEST_ONE);
-    materializer
-        .activate_catalog(&log_only, "\"catalog-reactivated\"".to_owned(), Utc::now())
-        .await
-        .unwrap();
-    assert_eq!(
-        materializer.run_once(&log_only).await.unwrap().batches_read,
-        0
-    );
+    let result = materializer.run_once().await.unwrap();
+    assert_eq!(result.batches_read, 1);
+    assert_eq!(result.observations_created, 1);
 
     let mut future_log = application_log();
     future_log.time_unix_nano = 3_000;
@@ -706,7 +776,7 @@ async fn materializes_protocol_and_selected_telemetry_with_conflict_rejection() 
     fixture
         .append_logs(OtlpWireEncoding::ProtobufJson, vec![future_log])
         .await;
-    let future = materializer.run_once(&log_only).await.unwrap();
+    let future = materializer.run_once().await.unwrap();
     assert_eq!(future.batches_read, 1);
     assert_eq!(future.observations_created, 1);
 
@@ -717,10 +787,10 @@ async fn materializes_protocol_and_selected_telemetry_with_conflict_rejection() 
     )
     .await
     .unwrap();
-    assert_eq!(restarted.run_once(&log_only).await.unwrap().batches_read, 0);
+    assert_eq!(restarted.run_once().await.unwrap().batches_read, 0);
     let health = fixture.store.inspect().await.unwrap();
-    assert_eq!(health.observation_count, 7);
-    assert_eq!(health.provenance_count, 7);
+    assert_eq!(health.observation_count, 8);
+    assert_eq!(health.provenance_count, 8);
     assert_eq!(health.conflict_count, 1);
     assert_eq!(health.diagnostic_count, 2);
 
@@ -730,7 +800,6 @@ async fn materializes_protocol_and_selected_telemetry_with_conflict_rejection() 
 #[tokio::test]
 async fn rejects_changed_content_for_explicit_log_and_span_identities() {
     let fixture = Fixture::new().await;
-    let catalog = log_and_span_contract_catalog(CONTRACT_DIGEST_ONE);
     let materializer = EvidenceMaterializer::new(
         fixture.inbox.clone(),
         fixture.store.clone(),
@@ -738,10 +807,6 @@ async fn rejects_changed_content_for_explicit_log_and_span_identities() {
     )
     .await
     .unwrap();
-    materializer
-        .activate_catalog(&catalog, "\"catalog-identities\"".to_owned(), Utc::now())
-        .await
-        .unwrap();
 
     let mut first_log = application_log();
     first_log.attributes.push(string_kv(
@@ -764,7 +829,7 @@ async fn rejects_changed_content_for_explicit_log_and_span_identities() {
         )
         .await;
 
-    let result = materializer.run_once(&catalog).await.unwrap();
+    let result = materializer.run_once().await.unwrap();
     assert_eq!(result.batches_read, 2);
     assert_eq!(result.observations_created, 2);
     assert_eq!(result.duplicate_observations, 0);
@@ -783,7 +848,6 @@ async fn rejects_changed_content_for_explicit_log_and_span_identities() {
 #[tokio::test]
 async fn isolates_mixed_authorities_and_rejects_legacy_scope_fallbacks() {
     let fixture = Fixture::new().await;
-    let catalog = log_contract_catalog(CONTRACT_DIGEST_ONE);
     let materializer = EvidenceMaterializer::new(
         fixture.inbox.clone(),
         fixture.store.clone(),
@@ -792,14 +856,10 @@ async fn isolates_mixed_authorities_and_rejects_legacy_scope_fallbacks() {
     .await
     .unwrap();
 
-    materializer
-        .activate_catalog(&catalog, "\"catalog-mixed\"".to_owned(), Utc::now())
-        .await
-        .unwrap();
     fixture
         .append_mixed_authority_logs(OtlpWireEncoding::ProtobufJson)
         .await;
-    let result = materializer.run_once(&catalog).await.unwrap();
+    let result = materializer.run_once().await.unwrap();
 
     assert_eq!(result.observations_created, 0);
     assert_eq!(result.diagnostics_created, 1);
@@ -832,7 +892,6 @@ async fn isolates_mixed_authorities_and_rejects_legacy_scope_fallbacks() {
 #[tokio::test]
 async fn reports_checkpoint_backlog_and_evidence_freshness() {
     let fixture = Fixture::new().await;
-    let catalog = contract_catalog(CONTRACT_DIGEST_ONE);
     fixture
         .append_logs(OtlpWireEncoding::ProtobufJson, vec![application_log()])
         .await;
@@ -855,7 +914,7 @@ async fn reports_checkpoint_backlog_and_evidence_freshness() {
     assert!(before.newest_pending_received_at.is_some());
     assert_eq!(before.evidence_store.newest_observed_at_unix_nano, None);
 
-    let first = materializer.run_once(&catalog).await.unwrap();
+    let first = materializer.run_once().await.unwrap();
     assert_eq!(first.batches_read, 1);
     let between = materializer.inspect().await.unwrap();
     assert_eq!(between.checkpoint_batch_id, Some(1));
@@ -868,7 +927,7 @@ async fn reports_checkpoint_backlog_and_evidence_freshness() {
             .is_some()
     );
 
-    let second = materializer.run_once(&catalog).await.unwrap();
+    let second = materializer.run_once().await.unwrap();
     assert_eq!(second.batches_read, 1);
     let after = materializer.inspect().await.unwrap();
     assert_eq!(after.checkpoint_batch_id, Some(2));
@@ -883,7 +942,6 @@ async fn reports_checkpoint_backlog_and_evidence_freshness() {
 #[tokio::test]
 async fn materializer_upgrade_continues_after_the_global_checkpoint() {
     let fixture = Fixture::new().await;
-    let catalog = contract_catalog(CONTRACT_DIGEST_ONE);
     fixture
         .append_logs(OtlpWireEncoding::ProtobufJson, vec![application_log()])
         .await;
@@ -892,6 +950,7 @@ async fn materializer_upgrade_continues_after_the_global_checkpoint() {
         .commit(
             fixture.store.replace_projection_claim(None).await.unwrap(),
             None,
+            chrono::Utc::now(),
             EvidenceMaterializationCommit {
                 key: ForwardMaterializationKey {
                     versions: MaterializerVersions {
@@ -920,10 +979,285 @@ async fn materializer_upgrade_continues_after_the_global_checkpoint() {
     let before = materializer.inspect().await.unwrap();
     assert_eq!(before.checkpoint_batch_id, Some(1));
     assert_eq!(before.pending_batch_count, 0);
-    let result = materializer.run_once(&catalog).await.unwrap();
+    let result = materializer.run_once().await.unwrap();
     assert_eq!(result.batches_read, 0);
     assert_eq!(result.observations_created, 0);
 
+    fixture.close().await;
+}
+
+fn telemetry_corpus() -> serde_json::Value {
+    serde_json::from_slice(include_bytes!(
+        "../../../contracts/fixtures/telemetry-v2/application.json"
+    ))
+    .unwrap()
+}
+
+fn read_limits() -> EvidenceQueryLimits {
+    EvidenceQueryLimits {
+        max_rows: NonZeroU32::new(20).unwrap(),
+        max_bytes: 16384,
+        timeout: Duration::from_secs(5),
+    }
+}
+
+fn receipt_source() -> EvidenceSourceSelector {
+    serde_json::from_value(
+        telemetry_corpus()["reads"]["sources"]["flaggo.decision.received"].clone(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn forwarded_application_logs_are_discoverable_under_host_grants() {
+    use flaggo_evidence_store::{EvidenceStoreError, EvidenceValue};
+    let fixture = Fixture::new().await;
+    let export: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../contracts/fixtures/telemetry-v2/forwarded-logs.json"
+    ))
+    .unwrap();
+    let mut body = export["request"]["body"].clone();
+    let mut private = body["resourceLogs"][1]["scopeLogs"][0].clone();
+    private["scope"]["name"] = json!("sender.audit");
+    body["resourceLogs"][1]["scopeLogs"]
+        .as_array_mut()
+        .unwrap()
+        .push(private);
+    fixture
+        .append_backend(serde_json::to_vec(&body).unwrap())
+        .await;
+    let worker = EvidenceMaterializer::new(
+        fixture.inbox.clone(),
+        fixture.store.clone(),
+        NonZeroU16::new(10).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(worker.run_once().await.unwrap().observations_created, 4);
+    let corpus = telemetry_corpus();
+    let sources = &corpus["reads"]["sources"];
+    let completed: EvidenceSourceSelector =
+        serde_json::from_value(sources["request.completed"].clone()).unwrap();
+    let scope = TelemetryQueryScope {
+        authority: authority("local", "sender", "test"),
+        source: None,
+        release: None,
+        target: None,
+    };
+    let reader = SqliteEvidenceAnalysisStore::connect(
+        &fixture.url(),
+        scope.authority.clone(),
+        serde_json::from_value(json!([
+            {"backend": sources["request.completed"]},
+            {"backend": sources["flaggo.decision.received"]}
+        ]))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let query = |sql: &str| EvidenceQueryRequest {
+        profile: reader.query_capabilities().profile.into(),
+        sql: sql.into(),
+        limits: read_limits(),
+    };
+    let discovery = reader.discover(&scope, read_limits()).await.unwrap();
+    assert_eq!(discovery.sources, [receipt_source(), completed.clone()]);
+    assert!(!discovery.truncated);
+    let mut limits = read_limits();
+    limits.max_rows = NonZeroU32::new(1).unwrap();
+    limits.max_bytes = serde_json::to_vec(&discovery.sources[0]).unwrap().len();
+    assert!(reader.discover(&scope, limits).await.unwrap().truncated);
+    limits.max_bytes -= 1;
+    assert!(matches!(
+        reader.discover(&scope, limits).await,
+        Err(ReadError::Store(EvidenceStoreError::QueryLimit("byte")))
+    ));
+    limits.timeout = Duration::ZERO;
+    assert!(matches!(
+        reader.discover(&scope, limits).await,
+        Err(ReadError::Store(EvidenceStoreError::QueryLimit("time")))
+    ));
+    let rows = reader.query(&scope, query("SELECT contract_name, service_version, trace_id, span_id, resource_json, decision_id, first_inbox_unix_nano FROM observations ORDER BY observation_sequence")).await.unwrap().rows;
+    assert_eq!(rows.len(), 3);
+    let text = |s: &str| EvidenceValue::Text { value: s.into() };
+    assert_eq!(rows[0]["contract_name"], text("timeoutMs"));
+    assert_eq!(
+        rows[0]["trace_id"],
+        text("01010101010101010101010101010101")
+    );
+    assert_eq!(rows[0]["span_id"], text("0202020202020202"));
+    assert_eq!(rows[0]["service_version"], text("A"));
+    assert_ne!(rows[0]["resource_json"], EvidenceValue::Null {});
+    assert_eq!(rows[1]["decision_id"], EvidenceValue::Null {});
+    assert_eq!(rows[1]["contract_name"], EvidenceValue::Null {});
+    assert_eq!(rows[2]["service_version"], EvidenceValue::Null {});
+    assert_eq!(rows[2]["trace_id"], EvidenceValue::Null {});
+    let count = query("SELECT count(*) AS n FROM observations");
+    assert_eq!(
+        reader.query(&scope, count.clone()).await.unwrap().rows[0]["n"],
+        EvidenceValue::Int64 { value: 3 }
+    );
+    let mut filtered = scope.clone();
+    filtered.source = Some(completed);
+    filtered.release = Some("A".into());
+    assert_eq!(
+        reader.query(&filtered, count.clone()).await.unwrap().rows[0]["n"],
+        EvidenceValue::Int64 { value: 1 }
+    );
+    filtered.target = Some(serde_json::from_value(corpus["targets"]["T1"].clone()).unwrap());
+    assert!(
+        reader
+            .discover(&filtered, read_limits())
+            .await
+            .unwrap()
+            .sources
+            .is_empty()
+    );
+    filtered.source = None;
+    assert_eq!(
+        reader
+            .discover(&filtered, read_limits())
+            .await
+            .unwrap()
+            .sources,
+        [receipt_source()]
+    );
+    let mut denied = scope.clone();
+    denied.source = Some(serde_json::from_value(sources["private.completed"].clone()).unwrap());
+    let mut other = scope.clone();
+    other.authority.environment = "prod".into();
+    for invalid in [denied, other] {
+        assert!(matches!(
+            reader.discover(&invalid, read_limits()).await,
+            Err(ReadError::Denied)
+        ));
+        assert!(matches!(
+            reader.query(&invalid, count.clone()).await,
+            Err(ReadError::Denied)
+        ));
+    }
+    reader.close().await;
+    assert!(matches!(
+        reader.discover(&scope, read_limits()).await,
+        Err(ReadError::Store(EvidenceStoreError::Unavailable { .. }))
+    ));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn exact_receipt_clocks_survive_replays_quiet_periods_and_restart() {
+    let fixture = Fixture::new().await;
+    let corpus = telemetry_corpus();
+    let activity = &corpus["activity"];
+    let epoch: u64 = activity["epochUnixNano"].as_str().unwrap().parse().unwrap();
+    let nanos = |hour: u64| epoch + hour * 3_600_000_000_000;
+    let authority = authority("local", "sender", "test");
+    let mut events = activity["receipts"].as_array().unwrap().iter().peekable();
+    for pass in activity["passes"].as_array().unwrap() {
+        let hour = pass["hour"].as_u64().unwrap();
+        let writer = SqliteEvidenceStore::connect(&fixture.url()).await.unwrap();
+        let worker = EvidenceMaterializer::new(
+            fixture.inbox.clone(),
+            writer.clone(),
+            NonZeroU16::new(20).unwrap(),
+        )
+        .await
+        .unwrap();
+        while let Some(event) = events.next_if(|e| e["inboxHour"].as_u64().unwrap() <= hour) {
+            let received = nanos(event["inboxHour"].as_u64().unwrap());
+            *fixture.clock.current.lock().unwrap() =
+                DateTime::from_timestamp_nanos(received.try_into().unwrap());
+            let target = &corpus["targets"][event["target"].as_str().unwrap()];
+            let mut record = valid_decision_log();
+            record.time_unix_nano = event["eventHour"].as_u64().map(nanos).unwrap_or(0);
+            record.observed_time_unix_nano = if record.time_unix_nano == 0 {
+                received
+            } else {
+                0
+            };
+            let id = format!(
+                "{:x}",
+                Sha256::digest(event["id"].as_str().unwrap().as_bytes())
+            );
+            for attr in &mut record.attributes {
+                match attr.key.as_str() {
+                    "flaggo.decision.id" => {
+                        *attr =
+                            string_kv(&attr.key, &format!("01956fd2-bc5d-4ad9-8e4b-{}", &id[..12]))
+                    }
+                    "flaggo.contract.name" => {
+                        *attr = string_kv(
+                            &attr.key,
+                            event["contractName"]
+                                .as_str()
+                                .unwrap_or(target["contractName"].as_str().unwrap()),
+                        )
+                    }
+                    "flaggo.contract.digest" => {
+                        *attr = string_kv(&attr.key, target["contractDigest"].as_str().unwrap())
+                    }
+                    _ => {}
+                }
+            }
+            let mut resource = resource_for(
+                "local",
+                "sender",
+                event["environment"].as_str().unwrap_or("test"),
+            );
+            if let Some(release) = event["release"].as_str() {
+                resource
+                    .attributes
+                    .push(string_kv("service.version", release));
+            }
+            let request = ExportLogsServiceRequest {
+                resource_logs: vec![ResourceLogs {
+                    resource: Some(resource),
+                    scope_logs: vec![ScopeLogs {
+                        scope: Some(scope("@flaggo/sdk")),
+                        log_records: vec![record],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            };
+            fixture
+                .append_backend(serde_json::to_vec(&request).unwrap())
+                .await;
+        }
+        if hour != 49 {
+            worker.run_once().await.unwrap();
+            assert_eq!(worker.run_once().await.unwrap().batches_read, 0);
+        }
+        writer.close().await;
+        let reader = SqliteEvidenceAnalysisStore::connect(
+            &fixture.url(),
+            authority.clone(),
+            vec![SourceGrant::Backend(receipt_source())],
+        )
+        .await
+        .unwrap();
+        for (name, target) in corpus["targets"].as_object().unwrap() {
+            let target = serde_json::from_value(target.clone()).unwrap();
+            let seen = reader
+                .last_seen_unix_nano(&authority, &target, read_limits())
+                .await
+                .unwrap();
+            if let Some(expected) = pass["lastSeenHour"][name].as_u64() {
+                assert_eq!(seen, Some(nanos(expected)), "{name} at {hour}");
+            }
+            let active = seen.is_some_and(|time| {
+                time <= nanos(hour) && nanos(hour) - time < 24 * 3_600_000_000_000
+            });
+            assert_eq!(
+                active,
+                pass["active"].as_array().unwrap().contains(&json!(name)),
+                "{name} at {hour}"
+            );
+        }
+        reader.close().await;
+    }
+    assert!(events.next().is_none());
+    assert_eq!(fixture.store.inspect().await.unwrap().conflict_count, 1);
     fixture.close().await;
 }
 
@@ -935,6 +1269,41 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn url(&self) -> String {
+        format!(
+            "sqlite://{}",
+            self._directory.path().join("telemetry.db").display()
+        )
+    }
+
+    async fn append_backend(&self, payload: Vec<u8>) {
+        use flaggo_raw_otlp_inbox::{OtlpAuthorizationEnvelope, ReportedSource};
+        let scopes = ["test", "prod"]
+            .into_iter()
+            .map(|env| {
+                flaggo_contract::ResourceScope::new("local".into(), "sender".into(), env.into())
+                    .unwrap()
+            })
+            .collect();
+        let envelope = OtlpAuthorizationEnvelope::classified(
+            "collector".into(),
+            scopes,
+            ReportedSource::BackendReported,
+        )
+        .unwrap();
+        self.inbox
+            .append(NewRawOtlpBatch::new(
+                OtlpSignal::Logs,
+                OtlpWireEncoding::ProtobufJson,
+                OtlpTransportCompression::Identity,
+                DEFAULT_OTLP_PROFILE_VERSION.parse().unwrap(),
+                payload,
+                envelope,
+            ))
+            .await
+            .unwrap();
+    }
+
     async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let database_url = format!(
@@ -1309,7 +1678,7 @@ fn valid_decision_log() -> LogRecord {
                 &format!("sha256:{:x}", Sha256::digest(result.as_bytes())),
             ),
             string_kv("flaggo.evaluation.source", "default"),
-            string_kv("flaggo.correlation.workerId", "worker-1"),
+            string_kv("flaggo.input.attributes.json", r#"{"workerId":"worker-1"}"#),
         ],
         ..Default::default()
     }
@@ -1448,86 +1817,6 @@ fn string_kv(key: &str, value: &str) -> KeyValue {
         }),
         ..Default::default()
     }
-}
-
-fn contract_catalog(contract_digest: &str) -> CompiledContractCatalog {
-    compile_catalog(contract_digest, evidence_sources())
-}
-
-fn log_contract_catalog(contract_digest: &str) -> CompiledContractCatalog {
-    compile_catalog(contract_digest, vec![evidence_sources().remove(0)])
-}
-
-fn log_and_span_contract_catalog(contract_digest: &str) -> CompiledContractCatalog {
-    let sources = evidence_sources();
-    compile_catalog(
-        contract_digest,
-        vec![sources[0].clone(), sources[2].clone()],
-    )
-}
-
-fn compile_catalog(
-    contract_digest: &str,
-    evidence: Vec<serde_json::Value>,
-) -> CompiledContractCatalog {
-    let payload = serde_json::to_vec(&json!({
-        "contracts": [{
-            "contractDigest": contract_digest,
-            "contract": {
-                "authority": {
-                    "tenant": "local",
-                    "application": "test-app",
-                    "environment": "test-env"
-                },
-                "name": "demo.contract",
-                "learning": {
-                    "evidence": evidence
-                }
-            }
-        }]
-    }))
-    .unwrap();
-    CompiledContractCatalog::compile(payload).unwrap()
-}
-
-fn evidence_sources() -> Vec<serde_json::Value> {
-    vec![
-        json!({
-            "source": {
-                "kind": "log",
-                "scope": "demo.logs",
-                "name": "demo.latency",
-                "correlation": {}
-            }
-        }),
-        json!({
-            "source": {
-                "kind": "metric",
-                "scope": "demo.metrics",
-                "name": "demo.load",
-                "metricKind": "gauge",
-                "unit": "1",
-                "correlation": {}
-            }
-        }),
-        json!({
-            "source": {
-                "kind": "span",
-                "scope": "demo.traces",
-                "name": "demo.operation",
-                "correlation": {}
-            }
-        }),
-        json!({
-            "source": {
-                "kind": "spanEvent",
-                "scope": "demo.traces",
-                "spanName": "demo.operation",
-                "name": "demo.event",
-                "correlation": {}
-            }
-        }),
-    ]
 }
 
 fn authority(tenant: &str, application: &str, environment: &str) -> AuthorityScope {

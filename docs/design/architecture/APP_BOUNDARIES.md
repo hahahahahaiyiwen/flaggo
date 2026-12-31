@@ -89,7 +89,6 @@ flowchart TB
     telemetry -->|OTLP/HTTP| receiver
 
     inbox -->|retained pending batches| materializer
-    contract -->|current contract catalog API| materializer
     materializer -->|observations and materialization provenance| evidenceStore
 
     evidenceStore -->|materialized observations| analysis
@@ -144,7 +143,7 @@ Async Analysis never writes Executable Store or runtime authority directly.
 | Contract Service | Web API plus activation worker, implemented | Management requests and immutable candidate submissions | Accepted contract identity, management current pointer, executable artifacts and provenance, candidate validation, and atomic activation | Evaluate runtime requests, ingest evidence, correlate observations, or delegate activation authority |
 | Decision Service | Web API, implemented | Exact contract name and digest, complete input, accepted contract, and active executable | One bounded `RuntimeDecision`; no semantic per-request durable state | Select latest versions, generate or activate executables, query evidence, or run analysis |
 | OTel Ingestion | Web API plus retention worker, implemented | OTLP/HTTP export requests and inbox retention settings | Whole-batch authorization of declared Resource scopes, durable Raw OTLP Inbox append, capacity accounting, and receipt-age retention | Select contract evidence, materialize signals, or delete based on consumer progress |
-| Evidence Materializer | Background worker, implemented | Retained inbox batches and optional current-contract catalog | Evidence Store observations, inbox provenance, diagnostics, conflicts, catalog cache, and forward checkpoint | Acknowledge ingestion, own inbox retention, correlate evidence, revisit completed batches after catalog changes, or generate candidates |
+| Evidence Materializer | Background worker, implemented | Retained authorized inbox batches | Evidence Store observations, inbox provenance, diagnostics, conflicts and forward checkpoint | Acknowledge ingestion, own inbox retention, correlate evidence, revisit completed batches after contract changes, or generate candidates |
 | Async Analysis | Background worker, implemented | Exact current contracts and materialized Evidence Store observations | Analysis-run state, evidence selection and method provenance, and immutable candidate proposals | Read Raw OTLP as a fallback, write activation state, bypass candidate validation, or enter the runtime request path |
 
 Operator Console is a planned management client rather than a server authority.
@@ -159,7 +158,7 @@ operation on the explicitly addressed resource.
 | Contract Store | Contract Service | Decision Service reads exact accepted versions; workers use Contract Service APIs instead of its tables | Versions are immutable by `contractDigest`; only Contract Service moves the management current pointer |
 | Executable Store | Contract Service | Decision Service reads active lifecycle state and immutable artifacts | Artifacts are immutable; only Contract Service candidate admission and activation change lifecycle authority |
 | Raw OTLP Inbox | OTel Ingestion | Evidence Materializer reads retained batches | Receiver appends; inbox retention expires by receipt age independently of materialization |
-| Materializer checkpoint and catalog cache | Evidence Materializer | No other app mutates them | One active materializer advances one global forward checkpoint per database; producing versions are provenance and neither version nor catalog changes backfill completed batches |
+| Materializer checkpoint | Evidence Materializer | No other app mutates it | One active materializer advances one global forward checkpoint per database; producing versions are provenance and do not backfill completed batches |
 | Evidence Store observations and materialization provenance | Evidence Materializer | Async Analysis reads through the Evidence Store contract | Observations outlive raw inbox retention; decision observations preserve an emitted contract digest, while ordinary application observations have no eager contract association |
 | Analysis run state and evidence/method provenance | Async Analysis | Contract Service receives candidate provenance at admission | A run is scoped to an exact contract digest; superseded work cannot activate |
 
@@ -180,7 +179,7 @@ project.
 | Activate executable | Contract Service | Atomic `RuntimeActivation[contractDigest]` mapping |
 | Resolve runtime executable | Decision Service | One immutable active executable captured for the request |
 | Derive current telemetry scope | Evidence Materializer | Declared authority from required OTLP Resource attributes; not authentication authority |
-| Interpret evidence | Async Analysis | Evidence scoped to an exact contract digest and recorded provenance |
+| Interpret evidence | Async Analysis | Application telemetry within host grants, optional exact filters and recorded provenance |
 
 OTel Ingestion authenticates the producer through an injected policy and
 authorizes every declared Resource scope before appending the batch with its
@@ -208,8 +207,7 @@ observations are usable for each exact contract.
   receiver-side deletion or change runtime decisions.
 - Materializer delay increases backlog and evidence staleness but cannot change
   acknowledgement of already accepted OTLP requests or block runtime.
-- Contract-catalog refresh failure retains the last valid materializer catalog;
-  built-in Flaggo observations remain independently recognizable.
+- Contract Service availability does not gate projection of receipts or ordinary signals.
 - Raw inbox expiry may limit future rematerialization, but already persisted
   Evidence Store observations remain durable.
 - Planned analysis failure, no-candidate completion, or candidate rejection

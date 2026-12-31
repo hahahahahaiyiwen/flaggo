@@ -179,10 +179,8 @@ The [application telemetry mapping](otel/README.md#staged-application-telemetry)
 uses the same OTLP endpoints. The SDK emits [receipt v2](schemas/telemetry-events-v2.schema.json)
 with the application input snapshot. [Worker capabilities](../modules/evidence-store/src/telemetry.rs)
 and [saved results](schemas/telemetry-query-result-v1.schema.json) make the exact
-target optional for application discovery. Materializer, SQLite adapter and
-coordinator integration are still pending.
-The pre-cutover materializer still expects the removed v4 current catalog;
-the v5 version catalog is not a telemetry routing interface.
+target optional for application discovery. Materialization and SQLite reads
+do not depend on the v5 version catalog. Coordinator cutover is separate.
 
 The source for the immutable OpenTelemetry Schema File is
 [`flaggo-telemetry-schema-1.0.0.yaml`](otel/flaggo-telemetry-schema-1.0.0.yaml).

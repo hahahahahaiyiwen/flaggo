@@ -69,7 +69,7 @@ async fn main() {
     };
     let _analysis_composition = |
         contracts: Arc<dyn flaggo_analysis_application::ContractService>,
-        evidence: Arc<dyn flaggo_evidence_store::EvidenceAnalysisStore>,
+        evidence: Arc<dyn flaggo_evidence_store::telemetry::TelemetryAnalysisStore>,
         execution: Arc<dyn flaggo_analysis_execution::ExecutionProvider>,
         limits: flaggo_evidence_store::EvidenceQueryLimits,
     | {
@@ -79,7 +79,7 @@ async fn main() {
         )
     };
     let _evidence_contract = |store: Arc<dyn flaggo_evidence_store::EvidenceStore>| store;
-    let _projection_catalog = flaggo_evidence_materialization::CompiledContractCatalog::empty();
+    let _project = flaggo_evidence_materialization::project_batch;
     let _inbox_contract = |inbox: Arc<dyn flaggo_raw_otlp_inbox::RawOtlpInbox>| inbox;
     let _capacity_error = |resource: flaggo_raw_otlp_inbox::InboxCapacityResource| {
         flaggo_raw_otlp_inbox::RawOtlpInboxError::ResourceCapacityExceeded {

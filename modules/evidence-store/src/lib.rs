@@ -15,14 +15,13 @@ pub mod telemetry;
 mod value;
 
 pub use analysis::{
-    EVIDENCE_RESULT_FORMAT, EVIDENCE_VALUE_FORMAT, EvidenceAnalysisStore, EvidenceColumn,
-    EvidenceQueryCapabilities, EvidenceQueryLimits, EvidenceQueryRequest, EvidenceQueryResult,
-    EvidenceQueryScope, EvidenceRelation, EvidenceRelationColumn, EvidenceSourceSelector,
-    EvidenceValueKind, PYTHON_EVIDENCE_DECODER,
+    EVIDENCE_VALUE_FORMAT, EvidenceColumn, EvidenceQueryCapabilities, EvidenceQueryLimits,
+    EvidenceQueryRequest, EvidenceQueryResult, EvidenceRelation, EvidenceRelationColumn,
+    EvidenceSourceSelector, EvidenceValueKind, PYTHON_EVIDENCE_DECODER,
 };
 pub use policy::{
-    ExistingLogicalObservation, ObservationDisposition, plan_observation, validate_catalog,
-    validate_commit, validate_observation, verify_observation_identity,
+    ExistingLogicalObservation, ObservationDisposition, plan_observation, validate_commit,
+    validate_observation, verify_observation_identity,
 };
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteEvidenceStore;
@@ -62,7 +61,7 @@ impl AuthorityScope {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EvidenceSignal {
     Log,
@@ -95,16 +94,6 @@ impl EvidenceSignal {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct SourceKey {
-    pub signal: EvidenceSignal,
-    pub instrumentation_scope: String,
-    pub signal_name: String,
-    pub metric_kind: Option<String>,
-    pub metric_unit: Option<String>,
-    pub parent_span_name: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct MaterializerVersions {
     pub materializer: String,
     pub decoder: String,
@@ -118,18 +107,11 @@ pub struct ForwardMaterializationKey {
     pub versions: MaterializerVersions,
 }
 
-pub const PROJECTION_CAPABILITY: &str = "flaggo.evidence.projection/v3";
+pub const PROJECTION_CAPABILITY: &str = "flaggo.evidence.projection/v4";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProjectionClaim {
     pub epoch: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredContractCatalog {
-    pub etag: String,
-    pub payload: Vec<u8>,
-    pub fetched_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -166,12 +148,14 @@ pub struct EvidenceObservation {
     pub logical_source_id: String,
     pub content_digest: String,
     pub authority: AuthorityScope,
-    pub source: SourceKey,
+    pub source: EvidenceSourceSelector,
     pub observed_at_unix_nano: u64,
     pub observed_time_source: String,
     pub protocol_kind: Option<String>,
     pub decision_id: Option<String>,
+    pub contract_name: Option<String>,
     pub contract_digest: Option<String>,
+    pub service_version: Option<String>,
     pub payload_json: Vec<u8>,
     pub versions: MaterializerVersions,
 }
@@ -212,7 +196,6 @@ pub struct EvidenceStoreCommitResult {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EvidenceStoreHealth {
-    pub has_cached_catalog: bool,
     pub observation_count: u64,
     pub provenance_count: u64,
     pub diagnostic_count: u64,
@@ -260,32 +243,7 @@ impl EvidenceStoreError {
 }
 
 #[async_trait]
-pub trait EvidenceStore: Send + Sync {
-    async fn projection_claim(&self) -> Result<Option<ProjectionClaim>, EvidenceStoreError>;
-
-    /// Explicit compare-and-replace of ordered ownership, not a worker-clock lease.
-    async fn replace_projection_claim(
-        &self,
-        expected: Option<ProjectionClaim>,
-    ) -> Result<ProjectionClaim, EvidenceStoreError>;
-
-    async fn save_catalog(
-        &self,
-        claim: ProjectionClaim,
-        catalog: StoredContractCatalog,
-    ) -> Result<(), EvidenceStoreError>;
-
-    async fn load_catalog(&self) -> Result<Option<StoredContractCatalog>, EvidenceStoreError>;
-
-    async fn forward_checkpoint(&self) -> Result<Option<u64>, EvidenceStoreError>;
-
-    async fn commit(
-        &self,
-        claim: ProjectionClaim,
-        expected_checkpoint: Option<u64>,
-        commit: EvidenceMaterializationCommit,
-    ) -> Result<EvidenceStoreCommitResult, EvidenceStoreError>;
-
+pub trait EvidenceStore: telemetry::TelemetryProjectionStore {
     async fn inspect(&self) -> Result<EvidenceStoreHealth, EvidenceStoreError>;
 
     async fn list_observations(

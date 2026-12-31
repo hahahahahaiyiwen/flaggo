@@ -109,14 +109,6 @@ const logPhases = new Map<string, {
     phase: "materialization",
     services: new Set(["flaggo-evidence-materializer"]),
   }],
-  ["flaggo.materializer.catalog.activated", {
-    phase: "materialization",
-    services: new Set(["flaggo-evidence-materializer"]),
-  }],
-  ["flaggo.materializer.catalog.refresh_failed", {
-    phase: "materialization",
-    services: new Set(["flaggo-evidence-materializer"]),
-  }],
   ["flaggo.analysis.cycle.completed", {
     phase: "analysis",
     services: new Set(["flaggo-async-analysis"]),
@@ -194,11 +186,8 @@ const registeredAttributeNames = new Set([
   "flaggo.materializer.item.outcome",
   "flaggo.inbox.expired.batch_count",
   "flaggo.inbox.expired.payload_bytes",
-  "flaggo.materializer.active_route_count",
-  "flaggo.materializer.current_contract_count",
   "flaggo.materializer.evidence.conflict_count",
   "flaggo.materializer.evidence.diagnostic_count",
-  "flaggo.materializer.evidence.has_cached_catalog",
   "flaggo.materializer.evidence.observation_count",
   "flaggo.materializer.evidence.provenance_count",
   "flaggo.materializer.checkpoint_batch_id",
@@ -215,7 +204,6 @@ const registeredAttributeNames = new Set([
   "flaggo.materializer.duplicate_observations",
   "flaggo.materializer.observations_created",
   "flaggo.materializer.provenance_created",
-  "flaggo.materializer.catalog_retained",
 ]);
 
 const registeredMetricNames = [

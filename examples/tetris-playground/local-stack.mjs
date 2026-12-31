@@ -6,6 +6,7 @@ import { createServer as createNetServer } from "node:net";
 import { resolve } from "node:path";
 import { parseFlaggoDeploymentManifest, resourceScopePath } from "@flaggo/sdk/configuration";
 import { analysisInferenceEnvironment } from "../tetris-integration/analysis-inference.mjs";
+import { tetrisTelemetryGrants } from "../tetris-integration/local-flaggo.mjs";
 
 import {
   sqliteDatabaseUrl,
@@ -254,10 +255,7 @@ export async function startFlaggoServices({
       repositoryRoot,
       {
         ...telemetryEnvironment,
-        FLAGGO_CONTRACT_CATALOG_URL:
-          `${hosts.contractUrl}${scopePath}/decision-contract-catalog/current`,
         FLAGGO_DATABASE_URL: databaseUrl,
-        FLAGGO_MATERIALIZER_CATALOG_INTERVAL_SECONDS: "1",
         FLAGGO_MATERIALIZER_POLL_INTERVAL_MS: "25",
       },
       { reportsListeningUrl: false },
@@ -285,6 +283,7 @@ export async function startFlaggoServices({
         ...telemetryEnvironment,
         FLAGGO_ANALYSIS_COPILOT_HOME: paths.copilotHome,
         FLAGGO_ANALYSIS_TENANT: authority.tenant,
+        FLAGGO_ANALYSIS_TELEMETRY_GRANTS: tetrisTelemetryGrants,
         FLAGGO_ANALYSIS_APPLICATION: authority.application,
         FLAGGO_ANALYSIS_ENVIRONMENT: authority.environment,
         ...inferenceEnvironment,

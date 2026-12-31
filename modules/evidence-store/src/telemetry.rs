@@ -1,4 +1,4 @@
-//! Application telemetry worker contracts. No live adapter until #116.
+//! Application telemetry worker contracts.
 
 use crate::{
     AuthorityScope, EvidenceMaterializationCommit, EvidenceQueryCapabilities, EvidenceQueryLimits,
@@ -11,11 +11,31 @@ use serde::Serialize;
 
 pub const RESULT_FORMAT: &str = "flaggo.telemetry.query-result/v1";
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExactTarget {
     pub contract_name: String,
     pub contract_digest: String,
+}
+
+/// Host-owned grants, never supplied by analyst filters.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum SourceGrant {
+    Backend(EvidenceSourceSelector),
+    Legacy(EvidenceSourceSelector),
+    Browser {
+        source: EvidenceSourceSelector,
+        target: ExactTarget,
+    },
+}
+
+impl SourceGrant {
+    pub fn source(&self) -> &EvidenceSourceSelector {
+        match self {
+            Self::Backend(source) | Self::Legacy(source) | Self::Browser { source, .. } => source,
+        }
+    }
 }
 
 /// Filters only. The host binds read permissions independently of these values.

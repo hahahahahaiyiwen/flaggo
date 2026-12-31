@@ -1,5 +1,5 @@
 {
-  "profile": "flaggo.evidence.sqlite/v1",
+  "profile": "flaggo.telemetry.sqlite/v1",
   "cases": [
     {
       "name": "source-time-filter",
