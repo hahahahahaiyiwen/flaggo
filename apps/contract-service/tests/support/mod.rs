@@ -20,8 +20,8 @@ pub fn contract() -> Value {
     .unwrap()
 }
 
-pub fn submission(cycle: &str, expression: &str, result: i32) -> Value {
-    json!({"rules": [{"name": "learned", "when": {"expression": expression}, "return": {"value": result}}],
+pub fn submission(digest: &Value, cycle: &str, expression: &str, result: i32) -> Value {
+    json!({"contractDigest": digest, "rules": [{"name": "learned", "when": {"expression": expression}, "return": {"value": result}}],
         "provenance": {"workspaceId": format!("sha256:{}", "a".repeat(64)), "cycleId": cycle,
             "attemptId": "attempt-1", "analysisManifestDigest": format!("sha256:{}", "b".repeat(64))}})
 }

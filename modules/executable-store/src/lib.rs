@@ -69,12 +69,10 @@ pub enum ExecutableStoreError {
         state: ExecutableLifecycleState,
         actual: i64,
     },
-    #[error("Contract '{contract_name}' current digest changed: expected '{expected}', found '{}'.", .actual.as_deref().unwrap_or("<none>"))]
-    CurrentContractConflict {
-        contract_name: String,
-        expected: String,
-        actual: Option<String>,
-    },
+    #[error("The requested contract version is not accepted for this resource.")]
+    VersionNotFound,
+    #[error(transparent)]
+    Access(#[from] CandidateAccessError),
     #[error(
         "Workspace '{workspace_id}' cycle '{cycle_id}' already admitted a different Candidate."
     )]
@@ -223,6 +221,7 @@ mod sqlite {
 
         pub async fn put_analysis_candidate(
             &self,
+            actor: &dyn CandidateAuthorizer,
             stored: &StoredExecutable,
             admission: &AnalysisCandidateAdmission,
             cancellation: Cancellation,
@@ -231,34 +230,28 @@ mod sqlite {
             validate_admission(stored, admission)?;
             check(&cancellation)?;
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-            let result = self
-                .put_analysis_candidate_in(&mut tx, stored, admission, cancellation.clone())
-                .await?;
             check(&cancellation)?;
-            tx.commit().await?;
-            Ok(result)
-        }
-
-        async fn put_analysis_candidate_in(
-            &self,
-            connection: &mut SqliteConnection,
-            stored: &StoredExecutable,
-            admission: &AnalysisCandidateAdmission,
-            cancellation: Cancellation,
-        ) -> Result<AnalysisCandidateStoreResult> {
-            self.validate_stored(stored)?;
-            validate_admission(stored, admission)?;
-            check(&cancellation)?;
-            let resource_key = admission.resource.resource_key()?;
-            let existing = sqlx::query(
-                "SELECT resource_key, workspace_id, cycle_id, attempt_id, contract_name,
-            contract_digest, executable_digest, analysis_manifest_digest, created_at
-            FROM analysis_candidate_admissions WHERE resource_key = ? AND workspace_id = ? AND cycle_id = ?",
+            let resource_key = authorize_target(
+                &mut tx,
+                actor,
+                CandidateOperation::Submit,
+                &admission.resource,
+                &admission.contract_digest,
             )
-            .bind(&resource_key)
+            .await?;
+            let scope = &admission.resource.scope;
+            let existing = sqlx::query(
+                "SELECT a.* FROM analysis_candidate_admissions AS a
+                 JOIN decision_contract_resources AS r ON r.resource_key = a.resource_key
+                 WHERE r.tenant = ? AND r.application = ? AND r.environment = ?
+                   AND a.workspace_id = ? AND a.cycle_id = ?",
+            )
+            .bind(&scope.tenant)
+            .bind(&scope.application)
+            .bind(&scope.environment)
             .bind(&admission.workspace_id)
             .bind(&admission.cycle_id)
-            .fetch_optional(&mut *connection)
+            .fetch_optional(&mut *tx)
             .await?;
             let existing = existing
                 .as_ref()
@@ -272,7 +265,7 @@ mod sqlite {
                     .as_ref()
                     .map_or(&stored.executable_digest, |value| &value.executable_digest),
             )
-            .fetch_optional(&mut *connection)
+            .fetch_optional(&mut *tx)
             .await?;
             if let Some(result) = policy::plan_admission(
                 admission,
@@ -280,9 +273,10 @@ mod sqlite {
                 state.as_deref().map(parse_state).transpose()?,
             )? {
                 check(&cancellation)?;
+                tx.commit().await?;
                 return Ok(result);
             }
-            insert_candidate(connection, stored).await?;
+            insert_candidate(&mut tx, stored).await?;
             let created_at = timestamp::format_exact(admission.created_at)?;
             sqlx::query(
                 "INSERT INTO analysis_candidate_admissions(
@@ -298,15 +292,17 @@ mod sqlite {
             .bind(&admission.executable_digest)
             .bind(&admission.analysis_manifest_digest)
             .bind(&created_at)
-            .execute(&mut *connection)
+            .execute(&mut *tx)
             .await?;
-            check(&cancellation)?;
-            Ok(AnalysisCandidateStoreResult {
+            let result = AnalysisCandidateStoreResult {
                 executable_digest: admission.executable_digest.clone(),
                 created_at: timestamp::parse_exact(&created_at)?,
                 lifecycle_state: ExecutableLifecycleState::Candidate,
                 created: true,
-            })
+            };
+            check(&cancellation)?;
+            tx.commit().await?;
+            Ok(result)
         }
 
         pub async fn get(
@@ -528,6 +524,28 @@ mod sqlite {
             activated_at,
             provenance: artifacts.provenance,
         })
+    }
+
+    async fn authorize_target(
+        connection: &mut SqliteConnection,
+        actor: &dyn CandidateAuthorizer,
+        operation: CandidateOperation,
+        resource: &ContractResourceId,
+        digest: &str,
+    ) -> Result<String> {
+        actor.authorize(resource, operation).await?;
+        let key = resource.resource_key()?;
+        let accepted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM decision_contract_versions WHERE resource_key = ? AND contract_digest = ?)",
+        )
+        .bind(&key)
+        .bind(digest)
+        .fetch_one(connection)
+        .await?;
+        if !accepted {
+            return Err(ExecutableStoreError::VersionNotFound);
+        }
+        Ok(key)
     }
 
     fn read_admission(row: &SqliteRow, exact: bool) -> Result<AnalysisCandidateAdmission> {

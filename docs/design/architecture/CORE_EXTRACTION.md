@@ -29,21 +29,22 @@ revisions recorded below.
 | `flaggo-evidence-materialization` | Shared decode, routing, identity and forward projection over inbox/store ports; no SQLite dependency |
 | `flaggo-evidence-store` and `flaggo-raw-otlp-inbox`, without default features | Evidence/query and durable inbox contracts without SQLx or SQLite query-parser dependencies; existing local adapters remain defaults |
 
-`ContractAuthority` v4 uses an explicit validated
+`ContractAuthority` v5 uses an explicit validated
 tenant/application/environment/name resource identity. Reads and mutations
 must share one authority domain. `publish_ready` commits resource ownership,
 immutable contract and bootstrap artifacts, activation and management current
-together. `admit_current` checks currentness and retries inside the same
-transaction as artifact/provenance insertion. Candidate/active state-token
-activation and automatic resolution retain their existing semantic outcomes.
+together. `admit_candidate` checks exact acceptance, operation authorization
+and retries inside the same transaction as artifact/provenance insertion.
+Manual activation and worker resolution check their own actor's activation
+permission and fence Candidate and active state per exact target.
 Integer exhaustion fails rather than wrapping lifecycle tokens.
 
-Analysis reads the current version, works against its digest and submits
-rules with the original sealed provenance to that version's Candidate route.
+Management v5 requires the sealed digest, rules and original provenance on
+that version's Candidate route.
 Only Analysis manages workspace claims and recovery. Contract neither receives
 the current owner's epoch nor opens the workspace. A delayed proposal can
-still be admitted after lease loss if the contract digest is current.
-Stale digests and conflicting proposals return 409. Identical current retries
+still be admitted after lease loss if the target is accepted and authorized.
+Retargeting and conflicting proposals return 409. Identical retries
 return the existing result without reopening the Candidate.
 
 SQLite shares the existing persistence and integrity routines inside those
@@ -64,7 +65,7 @@ checks in `flaggo_executable_store::artifacts`, with SQLite calling the same cod
 `plan_bootstrap` returns ordered default/authored steps without resetting learned
 authority. `plan_admission`, `plan_activation`, `plan_candidate_activation` and
 `plan_resolution` consume transactionally read state and return decisions rather
-than performing I/O. Resolution retains all five outcomes, active-token ABA
+than performing I/O. Policy v2 removes stale-version supersession but retains active-token ABA
 checks, rejection independence and the existing distinct manual/automatic
 version rules. Adapters keep atomicity, ownership fences, CAS and full rollback.
 The byte-oriented artifact decoder preserves checked DTO parsing and error
@@ -295,14 +296,14 @@ abandoned. New workspaces use the `flaggo.workspace/v2` full-resource hash domai
 | Surface | This slice |
 | --- | --- |
 | Product revision | The Git commit containing this record; consumer runs additionally record their exact immutable source SHA in `result.json` |
-| Public HTTP and SDK | Management/runtime **v4**, explicit full scope; deployment schema v3 retains manifest v2 and requires runtime configuration v2 |
+| Public HTTP and SDK | Management **v5**, runtime **v4**, explicit full scope; deployment schema v3 retains manifest v2 and requires runtime configuration v2 |
 | Expression/canonical identity | `flaggo.cel/v1`; unchanged contract/executable digest algorithms and fixtures |
 | SQLite schemas | Contract **4**, executable **6**, evidence **6**, raw inbox **2**; explicit authority/inbox/evidence migrations, no reset |
-| Authority capability | `flaggo.authority/v4`: full-scope atomic ready publication/fenced current admission, scoped catalog/pagination and activation/read contracts |
-| Shared authority policy | `flaggo.authority.policy/v1`: SQLx-free transition plans and persisted-artifact validation; `flaggo.authority-policy-conformance/v1` corpus and adapter parity |
+| Authority capability | `flaggo.authority/v5`: atomic ready publication, exact-target admission and activation, scoped catalog and pending pagination |
+| Shared authority policy | `flaggo.authority.policy/v2`: SQLx-free transition plans and persisted-artifact validation; `flaggo.authority-policy-conformance/v2` corpus and adapter parity |
 | Security capability | `flaggo.security.resource/v1`, independently injected policy; retained OTLP authorization v1 (unclassified) or v2 (trusted source and exact browser record bindings) |
 | OTLP profile | `flaggo.otlp-http` **2.0.0**; standard OTLP payloads/endpoints, whole-batch authorization, explicitly local numeric defaults |
-| Reusable fixture revision | `flaggo.authority-conformance/v3` (C07 namespace and C03-C05), `flaggo.admission-conformance/v2` (C04/C10 digest admission/recovery), `flaggo.evidence-conformance/v4` (local C08/C09/C11 plus projection fencing outcomes) |
+| Reusable fixture revision | `flaggo.authority-conformance/v4` (C07 namespace and C03-C05 including exact targets), `flaggo.admission-conformance/v2` (C04/C10 digest admission/recovery), `flaggo.evidence-conformance/v4` (local C08/C09/C11 plus projection fencing outcomes) |
 | Canonical/runtime corpus | `flaggo.canonical-conformance/v1`, `flaggo.runtime-conformance/v1`; shared canonical/evaluator cases and injectable exact-reader/cache/failure scenarios |
 | Projection capability | `flaggo.evidence.projection/v4`, explicit ordered claim replacement, atomic epoch/checkpoint preconditions, [receiver-attested source isolation](../../../modules/evidence-store/README.md#receiver-attested-evidence) |
 | Evidence query | Explicit `flaggo.telemetry.sqlite/v1` selection and `flaggo.telemetry.query-result/v1` application-scoped artifacts. Provider SQL semantics are labelled, not arbitrary-SQL portable |
@@ -313,9 +314,9 @@ abandoned. New workspaces use the `flaggo.workspace/v2` full-resource hash domai
 Concurrency strengthens persistence without changing PUT retry semantics:
 identical redeployment preserves acceptance identity and learned activation;
 successful publication selects current, including an old-version redeploy.
-Admission still checks currentness **before** duplicate reconciliation, returning
-the stale-contract response. Activation tokens and exact runtime semantics are
-retained; resource-key pagination and catalog ETags are explicitly scope-bound.
+Admission reconciles workspace/cycle within the application, independent of
+management current. Pending scans page by resource and digest. Activation
+tokens and exact runtime semantics are retained.
 Bootstrap success telemetry is emitted only after the combined commit succeeds.
 
 ## Adding an adapter

@@ -76,12 +76,13 @@ selector. The v4 clients described below await cutover, not a compatibility rout
 Validation computes a digest without writing. An idempotent deploy publishes the
 accepted version, bootstrap executable/activation and current pointer atomically;
 new versions are ready with a generated default, not accepted into a runtime gap.
-Contract Service alone owns contracts, executables and activation. Pending #115, it recompiles
-submitted rules and checks the current digest atomically with Candidate admission,
-including retries. An exact current retry returns the original admission
-with its current lifecycle; it does not reopen it. A separate activation (manual or
-paced worker) checks currentness and expected state versions before replacing the
-active executable; a conflict leaves authority unchanged. See the [lifecycle implementation](../modules/contract-application/src/lifecycle.rs),
+Contract Service alone owns contracts, executables and activation. It recompiles
+rules against the sealed, addressed version. Admission checks submission permission
+and exact acceptance, including on retry. Within an application, a workspace/cycle
+cannot change target or proposal. A retry returns the original admission with its
+current lifecycle. Separate activation (manual or paced worker) checks the actor's
+activation permission, exact binding and expected state versions. Only pending
+siblings on that version can be superseded. See the [lifecycle implementation](../modules/contract-application/src/lifecycle.rs),
 [authority capability](../modules/executable-store/src/authority.rs) and
 [deploy/read fixtures](fixtures/management-v5/).
 

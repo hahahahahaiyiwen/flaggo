@@ -160,7 +160,7 @@ pub struct AnalysisCandidateActivationSnapshot {
 pub struct AnalysisCandidateActivationPage {
     pub candidates: Vec<AnalysisCandidateActivationSnapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_resource_key: Option<String>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -181,7 +181,6 @@ pub struct AnalysisCandidateResolutionCommand {
 pub enum AnalysisCandidateResolutionOutcome {
     Activated,
     Rejected,
-    Superseded,
     Yielded,
     AlreadyResolved,
 }
@@ -191,7 +190,6 @@ impl Serialize for AnalysisCandidateResolutionOutcome {
         serializer.serialize_u8(match self {
             Self::Activated => 0,
             Self::Rejected => 1,
-            Self::Superseded => 2,
             Self::Yielded => 3,
             Self::AlreadyResolved => 4,
         })

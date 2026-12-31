@@ -95,12 +95,8 @@ ManagementCurrent[name] = D2
 ```
 
 Acceptance of `D2` preserves the `D1` activation for applications still using
-`D1`. It moves the decision's current pointer to `D2`, supersedes ongoing `D1`
-analysis, and permits `D2` analysis to start when evidence-based learning is
-enabled.
-
-Stopping old-digest analysis does not delete its evidence, deactivate its
-executable, or prevent old application versions from requesting decisions.
+`D1`. Moving the management pointer to `D2` does not revoke `D1` eligibility,
+invalidate a sealed proposal, or cancel a pending Candidate.
 
 ## Stage 2: Executable Generation
 
@@ -143,9 +139,8 @@ successful generation, validation, and automatic activation.
 ### Evidence-based path
 
 ```text
-DecisionContract (accepted).learning
-  + Evidence for the same contractDigest
-  + evaluate.interval elapsed
+Application evidence and working objective
+  + exact accepted target
   -> bounded asynchronous analysis
   -> validate against exact contractDigest
   -> CandidateExecutable
@@ -155,20 +150,10 @@ Evidence-based generation may be long-running, agentic, or nondeterministic.
 It remains outside the request path. Its output is an immutable candidate that
 must satisfy the same contract as an authored candidate.
 
-Evidence-based analysis is scoped to the current contract. If the current
-pointer moves before a run completes, the cycle checkpoints and becomes
-superseded. Candidate admission performs its own current-digest check, which
-fences late analysis results from persisting obsolete authority even before
-the worker observes the pointer change.
-
-Only one analysis cycle may claim the name-keyed workspace at a time, and each
-cycle binds one exact current digest. The first cycle becomes eligible one
-`learning.policy.evaluate.interval` after accepted readiness. Each later
-interval starts when the previous cycle reaches a terminal outcome.
-Recoverable agent attempts resume without advancing cadence. Completion may
-persist an inactive Candidate, produce no candidate, or record failure;
-runtime evaluation continues in every case. A separate Contract Service
-activator owns any later `auto-activation` transition.
+[Application analysis](../architecture/APPLICATION_ANALYSIS.md) owns scheduling,
+activity and workspace coordination. Contract Service checks the sealed digest
+against the route, recompiles against that exact version and checks submission
+permission. Admission persists an inactive Candidate, not a serving change.
 
 ### Common generated output
 
@@ -177,7 +162,7 @@ The source of a candidate does not change the downstream lifecycle:
 ```text
 DecisionContract.result.default ----------> generate ---\
 DecisionContract.authoredExecutable ------> generate ----+-> CandidateExecutable
-DecisionContract.learning + Evidence -----> analyze -----/
+Application evidence + exact target ------> analyze -----/
 ```
 
 Every candidate records enough provenance to identify:
@@ -198,8 +183,8 @@ generation to runtime evaluation.
 ```text
 CandidateExecutable
   -> validate candidate identity and contract conformance
-  -> verify candidate is current and eligible
-  -> apply activation policy
+  -> verify exact accepted target and activation permission
+  -> compare Candidate and active lifecycle tokens
   -> atomically activate for contractDigest
   -> ActiveExecutable
 ```
@@ -208,17 +193,10 @@ CandidateExecutable
 
 Candidate validation and activation are the only post-generation gates in the
 initial model. Default and authored candidates activate automatically after
-their required generation and validation steps. Evidence-based candidates use
-`DecisionContract.learning.policy`, whose initial and only supported mode is:
-
-```text
-mode = auto-activation
-```
-
-After candidate validation, this policy tells the Contract Service to attempt
-activation immediately. It does not allow the analysis pipeline to write
-runtime authority directly or bypass contract conformance, current-contract, or
-activation conflict checks.
+their required generation and validation steps. For admitted Candidates the
+activation worker checks its own permission, independently of the submitting
+actor. If activation permission is withdrawn, pending work and the active
+mapping remain unchanged. Manual activation uses the requesting actor instead.
 
 `auto-activation` does not mean that runtime discovers the latest generated
 artifact. Candidate production and activation remain separate persisted
@@ -300,12 +278,11 @@ Runtime and learning progress independently:
 - Runtime Evaluation continuously serves the current `ActiveExecutable`.
 - Decision observations and selected application telemetry accumulate without
   blocking runtime requests.
-- When `learning.policy.evaluate.interval` elapses, one asynchronous analysis
-  run becomes eligible.
+- Analysis schedules new work independently of activation.
 - Contract Service scans admitted candidates immediately at startup and then
   at its configured activation interval, independently of the analysis
   evaluation interval.
-- A valid current candidate under `auto-activation` attempts one atomic
+- A valid, authorized Candidate attempts one atomic
   activation; when several are pending for the exact digest, only the newest
   is selected and older candidates become inactive.
 - A runtime request observes either the complete previous executable or the
@@ -317,10 +294,8 @@ The loop begins with the automatically activated default executable, so a
 learning-only contract can produce decisions and correlated application
 evidence before its first learned candidate exists.
 
-If a newer contract digest becomes current, the old loop is superseded. An
-in-flight old-digest run may finish for reconstruction but cannot activate
-afterward. Runtime traffic carrying the old digest continues using its existing
-active executable.
+Newer deployments, dormancy and objective changes do not invalidate pending
+Candidates. Selection, rejection and supersession are local to one exact target.
 
 ## Lifecycle state summary
 
@@ -328,11 +303,10 @@ active executable.
 | --- | --- | --- |
 | Submitted contract | User deployment | Reject or accept contract |
 | Accepted contract | Successful deployment, including default activation | Evaluate with the default or produce replacement candidates |
-| Waiting for learning interval | Accepted contract with learning enabled or completed analysis attempt | Start one analysis run when the interval elapses |
+| Waiting for analysis | Application scheduling policy | Start an eligible analysis run |
 | Analyzing evidence | Eligible interval with no other run active | Produce no candidate, fail, or produce one candidate |
 | Candidate executable | Successful Executable Generation | Fail validation, become superseded, fail activation, or activate when eligible |
 | Active executable | Successful activation | Evaluate runtime requests or replace with another eligible candidate for the same digest |
-| Superseded analysis | Current contract changed before completion | Retain for reconstruction; never activate |
 
 Rejection, failure, cancellation, and supersession are completed outcomes, not
 successful progression to the next stage.
@@ -367,14 +341,12 @@ pipeline and must be recorded in candidate provenance.
 6. Candidate generation and validation never imply runtime authority.
 7. Runtime resolves only the active executable for the requested digest.
 8. A new digest preserves older digest activations.
-9. Moving the current contract supersedes old-digest analysis but not
-   old-digest runtime execution.
+9. Moving the management pointer does not change Candidate eligibility.
 10. Runtime evaluation is deterministic and never invokes executable
     generation.
-11. Learning runs are single-flight per contract digest and start no more
-    frequently than the configured evaluation interval.
+11. A workspace/cycle identifies one sealed proposal within an application.
 12. Automatic activation never bypasses candidate validation, atomic
-    replacement, or current-contract checks.
+    replacement, activation permission or exact-target checks.
 
 ## Related documents
 

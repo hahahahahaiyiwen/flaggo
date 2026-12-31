@@ -9,7 +9,10 @@ use flaggo_contract::{
     DecisionExecutableActivationRequest, strict_json,
 };
 use flaggo_contract_application::{ContractLifecycle, ServiceError};
-use flaggo_executable_store::{ContractAuthority, ExecutableLifecycleState};
+use flaggo_executable_store::{
+    CandidateAccessError, CandidateAuthorizer, CandidateOperation, ContractAuthority,
+    ExecutableLifecycleState, ExecutableStoreError,
+};
 use serde_json::json;
 
 pub mod admission;
@@ -20,7 +23,20 @@ pub mod policy;
 pub mod runtime;
 pub mod workspace;
 
-pub const FIXTURE_REVISION: &str = "flaggo.authority-conformance/v3";
+pub const FIXTURE_REVISION: &str = "flaggo.authority-conformance/v4";
+
+pub struct Allow;
+
+#[async_trait]
+impl CandidateAuthorizer for Allow {
+    async fn authorize(
+        &self,
+        _: &ContractResourceId,
+        _: CandidateOperation,
+    ) -> Result<(), CandidateAccessError> {
+        Ok(())
+    }
+}
 
 #[async_trait]
 pub trait AuthorityFixture {
@@ -37,8 +53,9 @@ pub fn contract() -> DecisionContract {
     .unwrap()
 }
 
-fn candidate(cycle: &str, value: u32) -> AnalysisCandidateSubmission {
+fn candidate(digest: &str, cycle: &str, value: u32) -> AnalysisCandidateSubmission {
     strict_json::deserialize(&serde_json::to_vec(&json!({
+        "contractDigest": digest,
         "rules": [{"name": "learned", "when": {"expression": "true"}, "return": {"value": value}}],
         "provenance": {
             "workspaceId": format!("sha256:{}", "a".repeat(64)),
@@ -66,9 +83,10 @@ pub async fn c07_namespace(fixture: &impl AuthorityFixture) {
         // A caller-chosen workspace/cycle cannot collide across resource scopes.
         first
             .submit(
+                &crate::Allow,
                 &resource,
                 &version.contract_digest,
-                candidate("shared-cycle", 400),
+                candidate(&version.contract_digest, "shared-cycle", 400),
             )
             .await
             .unwrap();
@@ -125,7 +143,7 @@ pub async fn c07_namespace(fixture: &impl AuthorityFixture) {
                 "scan cannot repeat resources"
             );
         }
-        match page.next_resource_key {
+        match page.next_cursor {
             Some(next) => {
                 assert!(cursor.as_ref().is_none_or(|previous| previous < &next));
                 cursor = Some(next);
@@ -343,8 +361,18 @@ pub async fn c04_admission(fixture: &impl AuthorityFixture) {
     let version = first.deploy(&resource, &contract).await.unwrap().0;
     let digest = &version.contract_digest;
     let (a, b) = tokio::join!(
-        first.submit(&resource, digest, candidate("same-cycle", 400)),
-        second.submit(&resource, digest, candidate("same-cycle", 400)),
+        first.submit(
+            &crate::Allow,
+            &resource,
+            digest,
+            candidate(digest, "same-cycle", 400)
+        ),
+        second.submit(
+            &crate::Allow,
+            &resource,
+            digest,
+            candidate(digest, "same-cycle", 400)
+        ),
     );
     let (a, created_a) = a.unwrap();
     let (b, created_b) = b.unwrap();
@@ -360,7 +388,12 @@ pub async fn c04_admission(fixture: &impl AuthorityFixture) {
         .len();
     assert!(
         second
-            .submit(&resource, digest, candidate("same-cycle", 450))
+            .submit(
+                &crate::Allow,
+                &resource,
+                digest,
+                candidate(digest, "same-cycle", 450)
+            )
             .await
             .is_err()
     );
@@ -376,30 +409,66 @@ pub async fn c04_admission(fixture: &impl AuthorityFixture) {
     );
     let mut newer = contract.clone();
     newer.result.default = json!(600).into();
-    second.deploy(&resource, &newer).await.unwrap();
-    // Currentness is checked before reconciling an identical old admission.
-    assert!(matches!(
+    let r2 = second.deploy(&resource, &newer).await.unwrap().0;
+    let (retry, created) = first
+        .submit(
+            &Allow,
+            &resource,
+            digest,
+            candidate(digest, "same-cycle", 400),
+        )
+        .await
+        .unwrap();
+    assert!(!created);
+    assert_eq!(retry.created_at, a.created_at);
+    assert_eq!(retry.executable_digest, a.executable_digest);
+    assert!(
         first
-            .submit(&resource, digest, candidate("same-cycle", 400))
-            .await,
-        Err(ServiceError::Stale { .. })
-    ));
-    assert!(matches!(
-        first
-            .submit(&resource, digest, candidate("new-cycle", 450))
-            .await,
-        Err(ServiceError::Stale { .. })
-    ));
-    assert_eq!(
-        fixture
-            .client()
-            .list_executables(digest, 200, None, true)
+            .submit(
+                &Allow,
+                &resource,
+                digest,
+                candidate(digest, "new-cycle", 450)
+            )
             .await
             .unwrap()
-            .executables
-            .len(),
-        before
+            .1
     );
+    assert!(matches!(
+        first
+            .submit(
+                &Allow,
+                &resource,
+                &r2.contract_digest,
+                candidate(digest, "same-cycle", 400)
+            )
+            .await,
+        Err(ServiceError::ResourceMismatch)
+    ));
+    let mut other = contract.clone();
+    other.name = "timeout".into();
+    let other_resource = ContractResourceId::try_from(&other).unwrap();
+    let t1 = second.deploy(&other_resource, &other).await.unwrap().0;
+    for (target, version) in [(&resource, &r2), (&other_resource, &t1)] {
+        let digest = &version.contract_digest;
+        assert!(matches!(
+            first
+                .submit(&Allow, target, digest, candidate(digest, "same-cycle", 400))
+                .await,
+            Err(ServiceError::ExecutableStore(
+                ExecutableStoreError::AdmissionConflict { .. }
+            ))
+        ));
+        assert!(
+            fixture
+                .client()
+                .list_executables(digest, 10, None, false)
+                .await
+                .unwrap()
+                .executables
+                .is_empty()
+        );
+    }
 }
 
 pub async fn c05_activation(fixture: &impl AuthorityFixture) {
@@ -410,12 +479,22 @@ pub async fn c05_activation(fixture: &impl AuthorityFixture) {
     let version = first.deploy(&resource, &contract).await.unwrap().0;
     let digest = &version.contract_digest;
     let a = first
-        .submit(&resource, digest, candidate("cycle-a", 400))
+        .submit(
+            &crate::Allow,
+            &resource,
+            digest,
+            candidate(digest, "cycle-a", 400),
+        )
         .await
         .unwrap()
         .0;
     let b = second
-        .submit(&resource, digest, candidate("cycle-b", 450))
+        .submit(
+            &crate::Allow,
+            &resource,
+            digest,
+            candidate(digest, "cycle-b", 450),
+        )
         .await
         .unwrap()
         .0;
@@ -431,8 +510,20 @@ pub async fn c05_activation(fixture: &impl AuthorityFixture) {
         expected_active_state_version: active.state_version,
     };
     let (a_result, b_result) = tokio::join!(
-        first.activate(&resource, digest, &a.executable_digest, request()),
-        second.activate(&resource, digest, &b.executable_digest, request()),
+        first.activate(
+            &crate::Allow,
+            &resource,
+            digest,
+            &a.executable_digest,
+            request()
+        ),
+        second.activate(
+            &crate::Allow,
+            &resource,
+            digest,
+            &b.executable_digest,
+            request()
+        ),
     );
     assert_ne!(a_result.is_ok(), b_result.is_ok(), "one activation wins");
     let winner = a_result.or(b_result).unwrap();
@@ -462,4 +553,159 @@ pub async fn c05_activation(fixture: &impl AuthorityFixture) {
             .active_executable_digest,
         observed.executable_digest
     );
+}
+
+pub async fn c05_exact_targets(fixture: &impl AuthorityFixture) {
+    use flaggo_executable_store::{
+        AnalysisCandidateResolutionAction as Action, AnalysisCandidateResolutionCommand,
+        AnalysisCandidateResolutionOutcome as Outcome, AuthorityError,
+    };
+    let authority = fixture.client();
+    let reader = fixture.independent_client();
+    let service = ContractLifecycle::new(authority.clone());
+    let mut definition = contract();
+    let resource = ContractResourceId::try_from(&definition).unwrap();
+    let r1 = service.deploy(&resource, &definition).await.unwrap().0;
+    definition.result.default = json!(600).into();
+    let r2 = service.deploy(&resource, &definition).await.unwrap().0;
+    let submit = async |digest: &str, cycle: &str, value| {
+        service
+            .submit(&Allow, &resource, digest, candidate(digest, cycle, value))
+            .await
+            .unwrap()
+            .0
+    };
+    let older = submit(&r1.contract_digest, "r1", 400).await;
+    submit(&r2.contract_digest, "r2-backlog", 450).await;
+    submit(&r2.contract_digest, "r2", 500).await;
+    let first = reader.list_pending(1, None).await.unwrap();
+    let second = reader
+        .list_pending(1, Some(first.next_cursor.as_deref().unwrap()))
+        .await
+        .unwrap();
+    assert!(second.next_cursor.is_none());
+    let mut targets = first
+        .candidates
+        .into_iter()
+        .chain(second.candidates)
+        .map(|snapshot| {
+            (
+                snapshot.admission.contract_digest.clone(),
+                AnalysisCandidateResolutionCommand {
+                    admission: snapshot.admission,
+                    expected_candidate_state_version: snapshot.candidate_state_version,
+                    expected_active_executable: snapshot.active_executable,
+                    action: Action::Activate,
+                },
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let one = targets.remove(&r1.contract_digest).unwrap();
+    let mut two = targets.remove(&r2.contract_digest).unwrap();
+    two.action = Action::Reject;
+    let rejected = authority.resolve(&Allow, &two).await.unwrap();
+    assert_eq!(rejected.outcome, Outcome::Rejected);
+    assert_eq!(rejected.superseded_candidate_count, 1);
+    assert_eq!(
+        reader
+            .get_active_executable(&r2.contract_digest)
+            .await
+            .unwrap()
+            .unwrap()
+            .executable_digest,
+        r2.active_executable_digest
+    );
+    let newer = submit(&r2.contract_digest, "r2-next", 550).await;
+    let pending = reader.list_pending(10, None).await.unwrap();
+    assert_eq!(pending.candidates.len(), 2);
+    let selected = pending
+        .candidates
+        .into_iter()
+        .find(|s| s.admission.contract_digest == r2.contract_digest)
+        .unwrap();
+    two.admission = selected.admission;
+    two.action = Action::Activate;
+    assert_eq!(
+        authority.resolve(&Allow, &two).await.unwrap().outcome,
+        Outcome::Activated
+    );
+    assert_eq!(
+        reader
+            .get_active_executable(&r1.contract_digest)
+            .await
+            .unwrap()
+            .unwrap()
+            .executable_digest,
+        r1.active_executable_digest
+    );
+
+    struct Revoked;
+    #[async_trait]
+    impl CandidateAuthorizer for Revoked {
+        async fn authorize(
+            &self,
+            _: &ContractResourceId,
+            operation: CandidateOperation,
+        ) -> Result<(), CandidateAccessError> {
+            assert_eq!(operation, CandidateOperation::Activate);
+            Err(CandidateAccessError::Forbidden)
+        }
+    }
+    assert!(matches!(
+        authority.resolve(&Revoked, &one).await,
+        Err(AuthorityError::Executable(ExecutableStoreError::Access(
+            CandidateAccessError::Forbidden
+        )))
+    ));
+    assert_eq!(
+        reader
+            .get_active_executable(&r1.contract_digest)
+            .await
+            .unwrap()
+            .unwrap()
+            .executable_digest,
+        r1.active_executable_digest
+    );
+    assert_eq!(
+        authority.resolve(&Allow, &one).await.unwrap().outcome,
+        Outcome::Activated
+    );
+    for result in [&older, &newer] {
+        assert_eq!(
+            reader
+                .get_active_executable(&result.contract_digest)
+                .await
+                .unwrap()
+                .unwrap()
+                .executable_digest,
+            result.executable_digest
+        );
+    }
+
+    definition.name = "timeout".into();
+    let shared = ContractResourceId::try_from(&definition).unwrap();
+    let t1 = service.deploy(&shared, &definition).await.unwrap().0;
+    let digest = &t1.contract_digest;
+    let admitted = service
+        .submit(&Allow, &shared, digest, candidate(digest, "shared", 350))
+        .await
+        .unwrap()
+        .0;
+    flaggo_contract_application::worker::ActivationWorker::new(service.clone(), Arc::new(Allow))
+        .run_once()
+        .await
+        .unwrap();
+    let release_b = service.deploy(&shared, &definition).await.unwrap().0;
+    assert_eq!(release_b.contract_digest, *digest);
+    for client in [authority, reader] {
+        assert_eq!(
+            client
+                .get_active_executable(digest)
+                .await
+                .unwrap()
+                .unwrap()
+                .executable_digest,
+            admitted.executable_digest
+        );
+    }
 }

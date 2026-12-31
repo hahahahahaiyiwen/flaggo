@@ -16,6 +16,33 @@ pub enum AuthorityError {
 
 pub type AuthorityResult<T> = Result<T, AuthorityError>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateOperation {
+    Submit,
+    Activate,
+}
+
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub enum CandidateAccessError {
+    #[error("Candidate operation forbidden.")]
+    Forbidden,
+    #[error("Candidate resource not visible.")]
+    Hidden,
+    #[error("Candidate authorization unavailable.")]
+    Unavailable,
+}
+
+/// A live check for the acting identity, not the submitter recorded in provenance.
+/// Adapters check after acquiring the write fence, without charging request quota.
+#[async_trait]
+pub trait CandidateAuthorizer: Send + Sync {
+    async fn authorize(
+        &self,
+        resource: &ContractResourceId,
+        operation: CandidateOperation,
+    ) -> Result<(), CandidateAccessError>;
+}
+
 pub struct ReadyPublication {
     pub accepted: AcceptedContractVersion,
     pub active: StoredExecutable,
@@ -25,7 +52,8 @@ pub struct ReadyPublication {
 
 /// One implementation must own the complete authority transaction domain.
 /// A successful publication exposes no accepted version without activation.
-/// Admission checks currentness before retry lookup, preserving stale ordering.
+/// Candidate writes require an accepted scoped version, never the current pointer.
+/// Admission identity is (application scope, workspace, cycle), across all targets.
 /// Active reads must observe acknowledged activation or a later committed one.
 #[async_trait]
 pub trait ContractAuthority: Send + Sync {
@@ -36,8 +64,9 @@ pub trait ContractAuthority: Send + Sync {
         authored: Option<&StoredExecutable>,
     ) -> AuthorityResult<ReadyPublication>;
 
-    async fn admit_current(
+    async fn admit_candidate(
         &self,
+        actor: &dyn CandidateAuthorizer,
         executable: &StoredExecutable,
         admission: &AnalysisCandidateAdmission,
     ) -> AuthorityResult<AnalysisCandidateStoreResult>;
@@ -85,8 +114,10 @@ pub trait ContractAuthority: Send + Sync {
     ) -> AuthorityResult<ExecutablePage>;
     async fn activate_candidate(
         &self,
+        actor: &dyn CandidateAuthorizer,
         command: &CandidateActivationCommand,
     ) -> AuthorityResult<CandidateActivationResult>;
+    /// Page one newest pending admission per (resource, digest) in stable target order.
     async fn list_pending(
         &self,
         limit: i32,
@@ -94,6 +125,7 @@ pub trait ContractAuthority: Send + Sync {
     ) -> AuthorityResult<AnalysisCandidateActivationPage>;
     async fn resolve(
         &self,
+        actor: &dyn CandidateAuthorizer,
         command: &AnalysisCandidateResolutionCommand,
     ) -> AuthorityResult<AnalysisCandidateResolutionResult>;
     async fn readiness(&self) -> AuthorityResult<(bool, bool)>;

@@ -143,34 +143,16 @@ impl ContractAuthority for SqliteContractAuthority {
         })
     }
 
-    async fn admit_current(
+    async fn admit_candidate(
         &self,
+        actor: &dyn CandidateAuthorizer,
         executable: &StoredExecutable,
         admission: &AnalysisCandidateAdmission,
     ) -> AuthorityResult<AnalysisCandidateStoreResult> {
-        let mut tx = self.executables.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let current: Option<String> = sqlx::query_scalar(
-            "SELECT contract_digest FROM decision_contract_current WHERE resource_key = ?",
-        )
-        .bind(
-            admission
-                .resource
-                .resource_key()
-                .map_err(ExecutableStoreError::from)?,
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
-        policy::require_current(
-            &admission.resource,
-            &admission.contract_digest,
-            current.as_deref(),
-        )?;
-        let result = self
+        Ok(self
             .executables
-            .put_analysis_candidate_in(&mut tx, executable, admission, None)
-            .await?;
-        tx.commit().await?;
-        Ok(result)
+            .put_analysis_candidate(actor, executable, admission, None)
+            .await?)
     }
 
     async fn get_contract(
@@ -252,9 +234,13 @@ impl ContractAuthority for SqliteContractAuthority {
 
     async fn activate_candidate(
         &self,
+        actor: &dyn CandidateAuthorizer,
         command: &CandidateActivationCommand,
     ) -> AuthorityResult<CandidateActivationResult> {
-        Ok(self.executables.activate_candidate(command, None).await?)
+        Ok(self
+            .executables
+            .activate_candidate(actor, command, None)
+            .await?)
     }
 
     async fn list_pending(
@@ -267,9 +253,10 @@ impl ContractAuthority for SqliteContractAuthority {
 
     async fn resolve(
         &self,
+        actor: &dyn CandidateAuthorizer,
         command: &AnalysisCandidateResolutionCommand,
     ) -> AuthorityResult<AnalysisCandidateResolutionResult> {
-        Ok(self.executables.resolve(command, None).await?)
+        Ok(self.executables.resolve(actor, command, None).await?)
     }
 
     async fn readiness(&self) -> AuthorityResult<(bool, bool)> {

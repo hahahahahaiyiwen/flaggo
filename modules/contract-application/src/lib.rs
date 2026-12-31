@@ -21,12 +21,14 @@ use flaggo_contract::{
     AnalysisCandidateSubmission, ApplicationObjective, ContractResourceId, DecisionContract,
     DecisionExecutableActivationRequest, ResourceScope,
 };
+use flaggo_executable_store::{CandidateAccessError, CandidateAuthorizer, CandidateOperation};
 use flaggo_service_hosting::{
-    RequestContext, RequestSecurity, json_response, read_json, with_http_contract,
-    with_resource_security,
+    Access, Operation, Principal, RequestContext, RequestSecurity, json_response, read_json,
+    with_http_contract, with_resource_security,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub const SERVICE_NAME: &str = "flaggo-contract-service";
 pub const INSTRUMENTATION_SCOPE: &str = "flaggo.contract-service";
@@ -56,10 +58,41 @@ const ROUTES: &[&str] = &[
     "/health/ready",
 ];
 
-pub fn router(
-    lifecycle: ContractLifecycle,
-    security: std::sync::Arc<dyn RequestSecurity>,
-) -> Router {
+pub struct CandidateActor {
+    pub principal: Principal,
+    pub security: Arc<dyn RequestSecurity>,
+}
+
+#[async_trait::async_trait]
+impl CandidateAuthorizer for CandidateActor {
+    async fn authorize(
+        &self,
+        resource: &ContractResourceId,
+        operation: CandidateOperation,
+    ) -> std::result::Result<(), CandidateAccessError> {
+        let operation = match operation {
+            CandidateOperation::Submit => Operation::SubmitCandidate,
+            CandidateOperation::Activate => Operation::ActivateCandidate,
+        };
+        match self
+            .security
+            .authorize(
+                &self.principal,
+                &resource.scope,
+                Some(&resource.name),
+                operation,
+            )
+            .await
+        {
+            Ok(Access::Allowed) => Ok(()),
+            Ok(Access::Hidden) => Err(CandidateAccessError::Hidden),
+            Ok(Access::Forbidden) => Err(CandidateAccessError::Forbidden),
+            Err(_) => Err(CandidateAccessError::Unavailable),
+        }
+    }
+}
+
+pub fn router(lifecycle: ContractLifecycle, security: Arc<dyn RequestSecurity>) -> Router {
     with_http_contract(
         with_resource_security(
             Router::new()
@@ -75,6 +108,7 @@ pub fn router(
                 .route(OBJECTIVE, get(objective).put(replace_objective))
                 .route("/health/live", get(live))
                 .route("/health/ready", get(ready))
+                .layer(Extension(security.clone()))
                 .with_state(lifecycle),
             security,
         ),
@@ -263,6 +297,8 @@ async fn replace_objective(
 async fn submit(
     State(state): State<ContractLifecycle>,
     Extension(context): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    Extension(security): Extension<Arc<dyn RequestSecurity>>,
     Path((tenant, application, environment, name, digest)): Path<(
         String,
         String,
@@ -278,7 +314,15 @@ async fn submit(
         let submission: AnalysisCandidateSubmission = read_json(&headers, body).await?;
         let (value, created) = state
             .correlated(&context.correlation_id)
-            .submit(&resource, &digest, submission)
+            .submit(
+                &CandidateActor {
+                    principal,
+                    security,
+                },
+                &resource,
+                &digest,
+                submission,
+            )
             .await?;
         response(
             if created {
@@ -364,6 +408,8 @@ async fn list_executables(
 async fn activate(
     State(state): State<ContractLifecycle>,
     Extension(context): Extension<RequestContext>,
+    Extension(principal): Extension<Principal>,
+    Extension(security): Extension<Arc<dyn RequestSecurity>>,
     Path((tenant, application, environment, name, digest, candidate)): Path<(
         String,
         String,
@@ -380,7 +426,16 @@ async fn activate(
         let request: DecisionExecutableActivationRequest = read_json(&headers, body).await?;
         let value = state
             .correlated(&context.correlation_id)
-            .activate(&resource, &digest, &candidate, request)
+            .activate(
+                &CandidateActor {
+                    principal,
+                    security,
+                },
+                &resource,
+                &digest,
+                &candidate,
+                request,
+            )
             .await?;
         response(StatusCode::OK, &value)
     }

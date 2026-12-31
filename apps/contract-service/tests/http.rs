@@ -5,7 +5,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
 };
 use flaggo_contract::{ContractResourceId, DecisionContract, ResourceScope};
-use flaggo_contract_service::{ContractLifecycle, worker::ActivationWorker};
+use flaggo_contract_service::{CandidateActor, ContractLifecycle, worker::ActivationWorker};
 use flaggo_service_hosting::{
     Access, CORRELATION_HEADER, Operation, Principal, RequestAdmission, RequestAdmissionError,
     RequestSecurity, SecurityError, TrustedLocal,
@@ -397,6 +397,15 @@ async fn request(
     path: &str,
     body: Option<Value>,
 ) -> (StatusCode, HeaderMap, Value) {
+    send(router(fixture.lifecycle.clone()), method, path, body).await
+}
+
+async fn send(
+    app: axum::Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, HeaderMap, Value) {
     let mut request = Request::builder()
         .method(method)
         .uri(path)
@@ -407,10 +416,7 @@ async fn request(
     } else {
         Body::empty()
     };
-    let response = router(fixture.lifecycle.clone())
-        .oneshot(request.body(body).unwrap())
-        .await
-        .unwrap();
+    let response = app.oneshot(request.body(body).unwrap()).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
     assert_eq!(headers["x-flaggo-correlation-id"], "contract-test");
@@ -859,7 +865,12 @@ async fn candidate_admission_manual_activation_conflicts_and_history() {
     let fixture = Fixture::new().await;
     let version = fixture.deploy(&contract()).await;
     let path = version_path(&version);
-    let candidate = submission("cycle-1", "attributes.board_pressure >= 0.5", 300);
+    let candidate = submission(
+        &version["contractDigest"],
+        "cycle-1",
+        "attributes.board_pressure >= 0.5",
+        300,
+    );
     let (status, _, admitted) = request(
         &fixture,
         "POST",
@@ -885,7 +896,12 @@ async fn candidate_admission_manual_activation_conflicts_and_history() {
             &fixture,
             "POST",
             &format!("{path}/candidates"),
-            Some(submission("cycle-1", "true", 400))
+            Some(submission(
+                &version["contractDigest"],
+                "cycle-1",
+                "true",
+                400
+            ))
         )
         .await
         .0,
@@ -943,18 +959,125 @@ async fn candidate_admission_manual_activation_conflicts_and_history() {
     let mut newer = contract();
     newer["result"]["default"] = 600.into();
     fixture.deploy(&newer).await;
-    let stale = request(
+    let older = request(
         &fixture,
         "POST",
         &format!("{path}/candidates"),
-        Some(submission("stale", "true", 450)),
+        Some(submission(&version["contractDigest"], "older", "true", 450)),
     )
     .await;
-    assert_eq!(stale.0, StatusCode::CONFLICT);
+    assert_eq!(older.0, StatusCode::CREATED);
+    assert_eq!(older.2["contractDigest"], version["contractDigest"]);
+    assert_eq!(older.2["lifecycleState"], "candidate");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn v5_exact_candidate_exchanges_preserve_both_serving_versions() {
+    let fixture = Fixture::new().await;
+    let r1 = fixture
+        .deploy(&management!("deploy-r1")["request"]["body"])
+        .await;
+    let r2 = fixture
+        .deploy(&management!("deploy-r2")["request"]["body"])
+        .await;
+    let case = management!("admit-r1");
+    let path = case["request"]["path"].as_str().unwrap();
+    let mut body = case["request"]["body"].clone();
+    body["rules"][0]["return"]["value"] = json!(5);
     assert_eq!(
-        stale.2["type"],
-        "https://flaggo.dev/problems/stale-contract-digest"
+        request(&fixture, "POST", path, Some(body.clone())).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
     );
+    body["rules"] = json!([]);
+    assert_eq!(
+        request(&fixture, "POST", path, Some(body.clone())).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut unbound = case["request"]["body"].clone();
+    unbound.as_object_mut().unwrap().remove("contractDigest");
+    assert_eq!(
+        request(&fixture, "POST", path, Some(unbound)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut created_at = Value::Null;
+    for case in [
+        management!("admit-r1"),
+        management!("retarget"),
+        management!("rebind-cycle"),
+        management!("conflict"),
+        management!("admit-r2"),
+        management!("activate-r2"),
+        management!("activation-conflict"),
+        management!("activate-dormant"),
+        management!("replay-r1"),
+    ] {
+        let input = &case["request"];
+        let (status, _, actual) = request(
+            &fixture,
+            "POST",
+            input["path"].as_str().unwrap(),
+            Some(input["body"].clone()),
+        )
+        .await;
+        let expected = &case["expected"]["body"];
+        assert_eq!(
+            json!(status.as_u16()),
+            case["expected"]["status"],
+            "{}: {actual}",
+            case["name"]
+        );
+        if status.is_client_error() {
+            assert_eq!(actual["type"], expected["type"]);
+        } else if expected.get("executable").is_some() {
+            assert_eq!(
+                actual["executable"]["executableDigest"],
+                expected["executable"]["executableDigest"]
+            );
+            assert_eq!(
+                actual["executable"]["provenance"],
+                expected["executable"]["provenance"]
+            );
+            assert_eq!(actual["supersededCandidateCount"], 0);
+        } else {
+            for key in [
+                "contractDigest",
+                "executableDigest",
+                "lifecycleState",
+                "created",
+            ] {
+                assert_eq!(actual[key], expected[key], "{key}");
+            }
+            if actual["contractDigest"] == r1["contractDigest"] {
+                if actual["created"] == true {
+                    created_at = actual["createdAt"].clone();
+                } else {
+                    assert_eq!(actual["createdAt"], created_at);
+                }
+            }
+        }
+        if case["name"] == "v5-activation-conflict" {
+            let catalog = path.replace("/candidates", "/executables");
+            let catalog = request(&fixture, "GET", &catalog, None).await.2;
+            assert_eq!(
+                catalog["activeExecutable"]["executableDigest"],
+                r1["activeExecutableDigest"]
+            );
+            assert_eq!(catalog["candidates"].as_array().unwrap().len(), 1);
+        }
+    }
+    for (version, admission) in [(r1, management!("admit-r1")), (r2, management!("admit-r2"))] {
+        let active = fixture
+            .executables
+            .get_active(version["contractDigest"].as_str().unwrap(), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            active.executable_digest,
+            admission["expected"]["body"]["executableDigest"]
+        );
+    }
     fixture.close().await;
 }
 
@@ -1090,7 +1213,7 @@ async fn native_faults_provenance_validation_and_dependency_failures() {
         "x".repeat(257),
         "\u{1f600}".repeat(129),
     ] {
-        let mut candidate = submission("cycle", "true", 300);
+        let mut candidate = submission(&version["contractDigest"], "cycle", "true", 300);
         candidate["provenance"]["cycleId"] = text.into();
         assert_eq!(
             request(&fixture, "POST", &path, Some(candidate)).await.0,
@@ -1102,7 +1225,12 @@ async fn native_faults_provenance_validation_and_dependency_failures() {
             &fixture,
             "POST",
             &path,
-            Some(submission(&"\u{1f600}".repeat(128), "true", 300))
+            Some(submission(
+                &version["contractDigest"],
+                &"\u{1f600}".repeat(128),
+                "true",
+                300
+            ))
         )
         .await
         .0,
@@ -1113,7 +1241,12 @@ async fn native_faults_provenance_validation_and_dependency_failures() {
             &fixture,
             "POST",
             &path,
-            Some(submission("invalid", "attributes.missing", 300))
+            Some(submission(
+                &version["contractDigest"],
+                "invalid",
+                "attributes.missing",
+                300
+            ))
         )
         .await
         .0,
@@ -1213,7 +1346,12 @@ async fn worker_rejects_corruption_without_rewriting_and_continues_other_contrac
             &fixture,
             "POST",
             &format!("{path}/candidates"),
-            Some(submission("corrupt", "true", 300)),
+            Some(submission(
+                &version["contractDigest"],
+                "corrupt",
+                "true",
+                300,
+            )),
         )
         .await
         .2;
@@ -1263,14 +1401,17 @@ async fn worker_rejects_corruption_without_rewriting_and_continues_other_contrac
                 "/v5/tenants/local/applications/tetris/environments/integration/decision-contracts/tetris.other/versions/{}/candidates",
                 second["contractDigest"].as_str().unwrap()
             ),
-            Some(submission("valid", "true", 400)),
+            Some(submission(&second["contractDigest"], "valid", "true", 400)),
         )
         .await
         .2;
-        ActivationWorker::new(fixture.lifecycle.clone())
-            .run_once()
-            .await
-            .unwrap();
+        ActivationWorker::new(
+            fixture.lifecycle.clone(),
+            Arc::new(flaggo_core_conformance::Allow),
+        )
+        .run_once()
+        .await
+        .unwrap();
         let state: String = sqlx::query_scalar(
             "SELECT lifecycle_state FROM decision_executables WHERE executable_digest = ?",
         )
@@ -1312,25 +1453,101 @@ async fn worker_rejects_corruption_without_rewriting_and_continues_other_contrac
 }
 
 #[tokio::test]
-async fn worker_uses_atomic_currentness_fences() {
+async fn candidate_writes_recheck_operation_access_without_recharging_or_cancelling_pending_work() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Policy {
+        charged: AtomicUsize,
+        worker_allowed: AtomicBool,
+    }
+    #[async_trait::async_trait]
+    impl RequestSecurity for Policy {
+        async fn authenticate(&self, headers: &HeaderMap) -> Result<Principal, SecurityError> {
+            TrustedLocal.authenticate(headers).await
+        }
+        async fn authorize(
+            &self,
+            principal: &Principal,
+            scope: &ResourceScope,
+            name: Option<&str>,
+            operation: Operation,
+        ) -> Result<Access, SecurityError> {
+            assert_eq!(scope, &resource(NAME).scope);
+            assert_eq!(name, Some(NAME));
+            let allowed = if principal.subject == "worker" {
+                assert_eq!(operation, Operation::ActivateCandidate);
+                self.worker_allowed.load(Ordering::SeqCst)
+            } else {
+                assert!(matches!(
+                    operation,
+                    Operation::SubmitCandidate | Operation::ActivateCandidate
+                ));
+                self.charged.load(Ordering::SeqCst) == 0
+            };
+            Ok(if allowed {
+                Access::Allowed
+            } else {
+                Access::Forbidden
+            })
+        }
+        async fn admit_authorized(
+            &self,
+            _: &Principal,
+            _: &ResourceScope,
+            _: Option<&str>,
+            _: Operation,
+        ) -> Result<RequestAdmission, RequestAdmissionError> {
+            self.charged.fetch_add(1, Ordering::SeqCst);
+            Ok(RequestAdmission::Accepted)
+        }
+    }
     let fixture = Fixture::new().await;
     let version = fixture.deploy(&contract()).await;
-    let admitted = request(
-        &fixture,
-        "POST",
-        &format!("{}/candidates", version_path(&version)),
-        Some(submission("stale", "true", 400)),
-    )
-    .await
-    .2;
+    let path = version_path(&version);
+    let post = format!("{path}/candidates");
+    let body = submission(&version["contractDigest"], "worker", "true", 400);
+    let policy = Arc::new(Policy::default());
+    let app = flaggo_contract_service::router(fixture.lifecycle.clone(), policy.clone());
+    assert_eq!(
+        send(app.clone(), "POST", &post, Some(body.clone())).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(policy.charged.swap(0, Ordering::SeqCst), 1);
+    let (status, _, admitted) = request(&fixture, "POST", &post, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
     let mut changed = contract();
     changed["result"]["default"] = 650.into();
-    fixture.deploy(&changed).await;
-    ActivationWorker::new(fixture.lifecycle.clone())
-        .run_once()
+    let newer = fixture.deploy(&changed).await;
+    let candidate = admitted["executableDigest"].as_str().unwrap();
+    let command = json!({"expectedActiveExecutableDigest": version["activeExecutableDigest"],
+        "expectedActiveStateVersion": 2, "expectedCandidateStateVersion": 0});
+    let activate = format!("{path}/executables/{candidate}/activate");
+    assert_eq!(
+        send(app, "POST", &activate, Some(command)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let mut worker = ActivationWorker::new(
+        fixture.lifecycle.clone(),
+        Arc::new(CandidateActor {
+            principal: Principal {
+                subject: "worker".into(),
+            },
+            security: policy.clone(),
+        }),
+    );
+    worker.run_once().await.unwrap();
+    let catalog = request(&fixture, "GET", &format!("{path}/executables"), None)
         .await
-        .unwrap();
-    assert_ne!(
+        .2;
+    assert_eq!(
+        catalog["activeExecutable"]["executableDigest"],
+        version["activeExecutableDigest"]
+    );
+    assert_eq!(catalog["candidates"][0]["executableDigest"], candidate);
+    policy.worker_allowed.store(true, Ordering::SeqCst);
+    worker.run_once().await.unwrap();
+    assert_eq!(policy.charged.load(Ordering::SeqCst), 1);
+    assert_eq!(
         fixture
             .executables
             .get_active(version["contractDigest"].as_str().unwrap(), None)
@@ -1339,6 +1556,16 @@ async fn worker_uses_atomic_currentness_fences() {
             .unwrap()
             .executable_digest,
         admitted["executableDigest"].as_str().unwrap()
+    );
+    assert_eq!(
+        fixture
+            .executables
+            .get_active(newer["contractDigest"].as_str().unwrap(), None)
+            .await
+            .unwrap()
+            .unwrap()
+            .executable_digest,
+        newer["activeExecutableDigest"]
     );
     fixture.close().await;
 }
@@ -1425,7 +1652,12 @@ async fn real_process_activates_persisted_pending_candidates_before_readiness() 
         &fixture,
         "POST",
         &format!("{}/candidates", version_path(&version)),
-        Some(submission("restart", "true", 300)),
+        Some(submission(
+            &version["contractDigest"],
+            "restart",
+            "true",
+            300,
+        )),
     )
     .await
     .2;
@@ -1511,9 +1743,16 @@ async fn real_otlp_contains_bounded_contract_metrics_nested_spans_and_lifecycle_
     let corrupt_candidate = fixture
         .lifecycle
         .submit(
+            &flaggo_core_conformance::Allow,
             &resource("tetris.corrupt"),
             corrupt_version["contractDigest"].as_str().unwrap(),
-            serde_json::from_value(submission("corrupt-export", "true", 300)).unwrap(),
+            serde_json::from_value(submission(
+                &corrupt_version["contractDigest"],
+                "corrupt-export",
+                "true",
+                300,
+            ))
+            .unwrap(),
         )
         .await
         .unwrap()
@@ -1561,7 +1800,12 @@ async fn real_otlp_contains_bounded_contract_metrics_nested_spans_and_lifecycle_
     let path = version_path(&version);
     let response = client
         .post(format!("{}{path}/candidates", server.base))
-        .json(&submission("export", "true", 300))
+        .json(&submission(
+            &version["contractDigest"],
+            "export",
+            "true",
+            300,
+        ))
         .send()
         .await
         .unwrap();
@@ -1570,7 +1814,12 @@ async fn real_otlp_contains_bounded_contract_metrics_nested_spans_and_lifecycle_
     wait_active(&client, &server, &admitted["executableDigest"]).await;
     let invalid = client
         .post(format!("{}{path}/candidates", server.base))
-        .json(&submission("bad", "attributes.unknown", 300))
+        .json(&submission(
+            &version["contractDigest"],
+            "bad",
+            "attributes.unknown",
+            300,
+        ))
         .send()
         .await
         .unwrap();
@@ -1922,17 +2171,27 @@ async fn actual_dotnet_management_and_cross_producer_activation() {
         cases.push((
             "POST",
             format!("{path}/candidates"),
-            Some(submission("bad-expression", "attributes.unknown", 300)),
+            Some(submission(
+                &version["contractDigest"],
+                "bad-expression",
+                "attributes.unknown",
+                300,
+            )),
             422,
         ));
         cases.push((
             "POST",
             format!("{BASE}/versions/{missing}/candidates"),
-            Some(submission("missing", "true", 300)),
+            Some(submission(&json!(missing), "missing", "true", 300)),
             404,
         ));
         for bad in [" ".into(), "\u{1f600}".repeat(129)] {
-            let mut candidate = submission("invalid-provenance", "true", 300);
+            let mut candidate = submission(
+                &version["contractDigest"],
+                "invalid-provenance",
+                "true",
+                300,
+            );
             candidate["provenance"]["cycleId"] = bad.into();
             cases.push(("POST", format!("{path}/candidates"), Some(candidate), 400));
         }
@@ -2008,6 +2267,7 @@ async fn actual_dotnet_management_and_cross_producer_activation() {
         let response = client
             .post(format!("{}{path}/candidates", producer_server.base))
             .json(&submission(
+                &version["contractDigest"],
                 "cross-producer",
                 "attributes.board_pressure >= 0.5",
                 300,
@@ -2056,6 +2316,7 @@ async fn actual_dotnet_management_and_cross_producer_activation() {
             let response = client
                 .post(format!("{}{path}/candidates", server.base))
                 .json(&submission(
+                    &version["contractDigest"],
                     "cross-producer",
                     "attributes.board_pressure >= 0.5",
                     300,

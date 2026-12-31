@@ -6,9 +6,9 @@ use crate::{
 use flaggo_executable_store::{
     AnalysisCandidateActivationSnapshot, AnalysisCandidateResolutionAction as Action,
     AnalysisCandidateResolutionCommand, AnalysisCandidateResolutionOutcome as Outcome,
-    ExecutableLifecycleState,
+    CandidateAuthorizer, ExecutableLifecycleState,
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 pub const POLL_INTERVAL_VARIABLE: &str = "FLAGGO_CONTRACT_ACTIVATION_POLL_INTERVAL_MS";
 
@@ -31,14 +31,16 @@ pub fn poll_interval(value: Option<&str>) -> std::result::Result<Duration, Strin
 
 pub struct ActivationWorker {
     lifecycle: ContractLifecycle,
-    next_resource_key: Option<String>,
+    actor: Arc<dyn CandidateAuthorizer>,
+    next_cursor: Option<String>,
 }
 
 impl ActivationWorker {
-    pub fn new(lifecycle: ContractLifecycle) -> Self {
+    pub fn new(lifecycle: ContractLifecycle, actor: Arc<dyn CandidateAuthorizer>) -> Self {
         Self {
             lifecycle,
-            next_resource_key: None,
+            actor,
+            next_cursor: None,
         }
     }
 
@@ -46,9 +48,9 @@ impl ActivationWorker {
         let page = self
             .lifecycle
             .authority
-            .list_pending(100, self.next_resource_key.as_deref())
+            .list_pending(100, self.next_cursor.as_deref())
             .await?;
-        self.next_resource_key = page.next_resource_key;
+        self.next_cursor = page.next_cursor;
         for snapshot in page.candidates {
             let admission = &snapshot.admission;
             let result = self.lifecycle.observability.observe_classified(
@@ -56,14 +58,13 @@ impl ActivationWorker {
                 async {
                     record_candidate(&admission.executable_digest);
                     let (action, category) = self.assess(&snapshot).await?;
-                    let result = self.lifecycle.authority.resolve(&AnalysisCandidateResolutionCommand {
+                    let result = self.lifecycle.authority.resolve(self.actor.as_ref(), &AnalysisCandidateResolutionCommand {
                         admission: admission.clone(), expected_candidate_state_version: snapshot.candidate_state_version,
                         expected_active_executable: snapshot.active_executable.clone(), action,
                     }).await?;
                     let outcome = match result.outcome {
                         Outcome::Activated => "success",
                         Outcome::Rejected => "rejected",
-                        Outcome::Superseded => "superseded",
                         Outcome::Yielded | Outcome::AlreadyResolved => "yielded",
                     };
                     let category = if result.outcome == Outcome::Rejected { category } else { None };

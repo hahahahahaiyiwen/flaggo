@@ -80,14 +80,22 @@ impl SqliteExecutableStore {
 
     pub async fn activate_candidate(
         &self,
+        actor: &dyn CandidateAuthorizer,
         command: &CandidateActivationCommand,
         cancellation: Cancellation,
     ) -> Result<CandidateActivationResult> {
         policy::validate_candidate_activation(command)?;
-        let resource_key = command.resource.resource_key()?;
         check(&cancellation)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         check(&cancellation)?;
+        let resource_key = authorize_target(
+            &mut tx,
+            actor,
+            CandidateOperation::Activate,
+            &command.resource,
+            &command.contract_digest,
+        )
+        .await?;
         let row = sqlx::query(
             "SELECT contract_digest, lifecycle_state, state_version FROM decision_executables
             WHERE executable_digest = ?",
@@ -100,13 +108,11 @@ impl SqliteExecutableStore {
             state: parse_state(row.try_get("lifecycle_state")?)?,
             state_version: row.try_get("state_version")?,
         };
-        let current = current_contract(&mut tx, &resource_key).await?;
         let active = active_identity(&mut tx, &command.contract_digest).await?;
         let plan = policy::plan_candidate_activation(
             command,
             row.try_get("contract_digest")?,
             candidate,
-            current.as_deref(),
             active.as_ref(),
         )?;
         if !deactivate_expected(&mut tx, &command.contract_digest, &plan.previous).await? {
@@ -126,8 +132,13 @@ impl SqliteExecutableStore {
         {
             return Err(candidate_conflict(command, candidate));
         }
-        let superseded =
-            supersede_others(&mut tx, &resource_key, &command.executable_digest).await?;
+        let superseded = supersede_others(
+            &mut tx,
+            &resource_key,
+            &command.contract_digest,
+            &command.executable_digest,
+        )
+        .await?;
         check(&cancellation)?;
         tx.commit().await?;
         Ok(CandidateActivationResult {
@@ -141,28 +152,32 @@ impl SqliteExecutableStore {
     pub async fn list_pending(
         &self,
         page_size: i32,
-        after_resource_key: Option<&str>,
+        after: Option<&str>,
         cancellation: Cancellation,
     ) -> Result<AnalysisCandidateActivationPage> {
         page_limit(page_size, 1000)?;
         check(&cancellation)?;
+        let (key, digest) = match after {
+            Some(cursor) => cursor
+                .rsplit_once('/')
+                .ok_or_else(|| argument("after", "Invalid pending cursor."))?,
+            None => ("", ""),
+        };
         let rows = sqlx::query("
             WITH ranked_candidates AS (
                 SELECT admission.resource_key, admission.workspace_id, admission.cycle_id, admission.attempt_id, admission.contract_name,
                        admission.contract_digest, admission.executable_digest, admission.analysis_manifest_digest,
                        admission.created_at, executable.state_version,
                        ROW_NUMBER() OVER (
-                           PARTITION BY admission.resource_key ORDER BY
-                               CASE WHEN admission.contract_digest = current.contract_digest THEN 0 ELSE 1 END,
+                           PARTITION BY admission.resource_key, admission.contract_digest ORDER BY
                                admission.created_at DESC, admission.executable_digest DESC,
                                admission.workspace_id DESC, admission.cycle_id DESC
                        ) AS candidate_rank
                 FROM decision_executables AS executable
                 CROSS JOIN analysis_candidate_admissions AS admission
-                LEFT JOIN decision_contract_current AS current ON current.resource_key = admission.resource_key
                 WHERE executable.lifecycle_state = 'candidate'
                   AND admission.executable_digest = executable.executable_digest
-                  AND (? IS NULL OR admission.resource_key > ?)
+                  AND (admission.resource_key, admission.contract_digest) > (?, ?)
             )
             SELECT candidate.resource_key, candidate.workspace_id, candidate.cycle_id, candidate.attempt_id, candidate.contract_name,
                    candidate.contract_digest, candidate.executable_digest, candidate.analysis_manifest_digest,
@@ -170,8 +185,8 @@ impl SqliteExecutableStore {
                    active.executable_digest AS active_digest, active.state_version AS active_version
             FROM ranked_candidates AS candidate LEFT JOIN decision_executables AS active
               ON active.contract_digest = candidate.contract_digest AND active.lifecycle_state = 'active'
-            WHERE candidate.candidate_rank = 1 ORDER BY candidate.resource_key ASC LIMIT ?")
-            .bind(after_resource_key).bind(after_resource_key).bind(page_size + 1).fetch_all(&self.pool).await?;
+            WHERE candidate.candidate_rank = 1 ORDER BY candidate.resource_key, candidate.contract_digest LIMIT ?")
+            .bind(key).bind(digest).bind(page_size + 1).fetch_all(&self.pool).await?;
         check(&cancellation)?;
         let mut candidates = rows
             .iter()
@@ -191,45 +206,53 @@ impl SqliteExecutableStore {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let next_resource_key = if candidates.len() > page_size as usize {
+        let next_cursor = if candidates.len() > page_size as usize {
             candidates.pop();
-            Some(
-                candidates
-                    .last()
-                    .expect("bounded pending page")
-                    .admission
-                    .resource
-                    .resource_key()?,
-            )
+            let last = &candidates.last().expect("bounded pending page").admission;
+            Some(format!(
+                "{}/{}",
+                last.resource.resource_key()?,
+                last.contract_digest
+            ))
         } else {
             None
         };
         Ok(AnalysisCandidateActivationPage {
             candidates,
-            next_resource_key,
+            next_cursor,
         })
     }
 
     pub async fn resolve(
         &self,
+        actor: &dyn CandidateAuthorizer,
         command: &AnalysisCandidateResolutionCommand,
         cancellation: Cancellation,
     ) -> Result<AnalysisCandidateResolutionResult> {
         policy::validate_resolution(command)?;
         let admission = &command.admission;
-        let resource_key = admission.resource.resource_key()?;
         check(&cancellation)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         check(&cancellation)?;
+        let resource_key = authorize_target(
+            &mut tx,
+            actor,
+            CandidateOperation::Activate,
+            &admission.resource,
+            &admission.contract_digest,
+        )
+        .await?;
         let row = sqlx::query("SELECT executable.lifecycle_state, executable.state_version, candidate.created_at
             FROM analysis_candidate_admissions AS candidate JOIN decision_executables AS executable
               ON executable.executable_digest = candidate.executable_digest
+             AND executable.contract_digest = candidate.contract_digest
             WHERE candidate.workspace_id = ? AND candidate.cycle_id = ? AND candidate.resource_key = ?
-              AND candidate.contract_digest = ? AND candidate.executable_digest = ?")
+              AND candidate.contract_digest = ? AND candidate.executable_digest = ?
+              AND candidate.attempt_id = ? AND candidate.analysis_manifest_digest = ?")
             .bind(&admission.workspace_id).bind(&admission.cycle_id).bind(&resource_key)
-            .bind(&admission.contract_digest).bind(&admission.executable_digest).fetch_optional(&mut *tx).await?
+            .bind(&admission.contract_digest).bind(&admission.executable_digest)
+            .bind(&admission.attempt_id).bind(&admission.analysis_manifest_digest).fetch_optional(&mut *tx).await?
             .ok_or_else(|| integrity(format!("Analysis admission for Candidate '{}' does not exist.", admission.executable_digest)))?;
-        let current = current_contract(&mut tx, &resource_key).await?;
         let newest: Option<String> = sqlx::query_scalar("SELECT candidate.executable_digest
                     FROM analysis_candidate_admissions AS candidate JOIN decision_executables AS executable
                       ON executable.executable_digest = candidate.executable_digest
@@ -246,15 +269,15 @@ impl SqliteExecutableStore {
                     state_version: row.try_get("state_version")?,
                 },
                 created_at: timestamp::parse_exact(row.try_get("created_at")?)?,
-                current_contract: current.as_deref(),
                 newest_candidate: newest.as_deref(),
                 active: active.as_ref(),
             },
         )?;
-        let superseded = match &plan {
-            ResolutionPlan::Yielded | ResolutionPlan::AlreadyResolved { .. } => 0,
-            ResolutionPlan::SupersedeStale { .. } => {
-                supersede_stale(&mut tx, &resource_key, current.as_deref()).await?
+        match &plan {
+            ResolutionPlan::Yielded | ResolutionPlan::AlreadyResolved { .. } => {
+                check(&cancellation)?;
+                tx.rollback().await?;
+                return Ok(plan.result(&admission.executable_digest, 0));
             }
             ResolutionPlan::Reject { state_version } => {
                 let rows = sqlx::query("UPDATE decision_executables SET lifecycle_state = 'inactive', state_version = ?
@@ -264,7 +287,6 @@ impl SqliteExecutableStore {
                     tx.rollback().await?;
                     return Ok(ResolutionPlan::Yielded.result(&admission.executable_digest, 0));
                 }
-                supersede_others(&mut tx, &resource_key, &admission.executable_digest).await?
             }
             ResolutionPlan::Activate {
                 previous,
@@ -288,9 +310,15 @@ impl SqliteExecutableStore {
                     tx.rollback().await?;
                     return Ok(ResolutionPlan::Yielded.result(&admission.executable_digest, 0));
                 }
-                supersede_others(&mut tx, &resource_key, &admission.executable_digest).await?
             }
         };
+        let superseded = supersede_others(
+            &mut tx,
+            &resource_key,
+            &admission.contract_digest,
+            &admission.executable_digest,
+        )
+        .await?;
         check(&cancellation)?;
         tx.commit().await?;
         Ok(plan.result(&admission.executable_digest, superseded))
@@ -330,15 +358,6 @@ async fn active_identity(
     .transpose()
 }
 
-async fn current_contract(connection: &mut SqliteConnection, key: &str) -> Result<Option<String>> {
-    Ok(sqlx::query_scalar(
-        "SELECT contract_digest FROM decision_contract_current WHERE resource_key = ?",
-    )
-    .bind(key)
-    .fetch_optional(connection)
-    .await?)
-}
-
 async fn deactivate_expected(
     connection: &mut SqliteConnection,
     contract: &str,
@@ -350,27 +369,16 @@ async fn deactivate_expected(
         .bind(next).bind(contract).bind(&token.executable_digest).bind(token.state_version).execute(connection).await?.rows_affected() == 1)
 }
 
-async fn supersede_stale(
-    connection: &mut SqliteConnection,
-    key: &str,
-    current: Option<&str>,
-) -> Result<u64> {
-    Ok(sqlx::query("UPDATE decision_executables SET lifecycle_state = 'inactive', state_version = CASE WHEN state_version < 9223372036854775807 THEN state_version + 1 ELSE NULL END
-        WHERE lifecycle_state = 'candidate' AND EXISTS (
-            SELECT 1 FROM analysis_candidate_admissions AS candidate
-            WHERE candidate.executable_digest = decision_executables.executable_digest
-              AND candidate.resource_key = ? AND (? IS NULL OR candidate.contract_digest <> ?)
-        )").bind(key).bind(current).bind(current).execute(connection).await?.rows_affected())
-}
-
 async fn supersede_others(
     connection: &mut SqliteConnection,
     key: &str,
+    contract: &str,
     selected: &str,
 ) -> Result<u64> {
     Ok(sqlx::query("UPDATE decision_executables SET lifecycle_state = 'inactive', state_version = CASE WHEN state_version < 9223372036854775807 THEN state_version + 1 ELSE NULL END
-        WHERE executable_digest <> ? AND lifecycle_state = 'candidate' AND EXISTS (
+        WHERE contract_digest = ? AND executable_digest <> ? AND lifecycle_state = 'candidate' AND EXISTS (
             SELECT 1 FROM analysis_candidate_admissions AS candidate
             WHERE candidate.executable_digest = decision_executables.executable_digest AND candidate.resource_key = ?
-        )").bind(selected).bind(key).execute(connection).await?.rows_affected())
+              AND candidate.contract_digest = decision_executables.contract_digest
+        )").bind(contract).bind(selected).bind(key).execute(connection).await?.rows_affected())
 }

@@ -12,7 +12,8 @@ each scenario on fresh storage. The functions panic on conformance violations.
 | `c07_namespace` | Independent full-resource ownership, catalogs and pagination for the same name |
 | `c03_publication` | Concurrent versions, stable acceptance, active readiness, redeploy/current ordering, independent owner intent and all-version paging |
 | `c03_atomic_failure` | Failure after staging exposes no contract/current/active/artifact or name reservation |
-| `c04_admission` | Independent-client idempotency, conflicting retry without orphan, stale retry/new admission rejection |
+| `c04_admission` | Independent-client idempotency, conflicting retry without orphan, admission and retry on older versions, no cycle retargeting |
+| `c05_exact_targets` | Interleaved version paging, independent rejection and activation, permission withdrawal and shared serving by digest |
 | `c05_activation` | Competing fenced activation, acknowledged active read, learned executable survives redeploy |
 | `policy::c03_c05_policy` | Database-free bootstrap/redeploy, admission retries, manual/automatic tokens, ABA, rejection and all resolution outcomes |
 | `policy::persisted_artifact_integrity` | Shared raw-artifact binding/digest/checked alignment and integrity-versus-native JSON errors |
