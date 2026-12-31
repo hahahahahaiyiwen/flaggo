@@ -4,41 +4,41 @@
  */
 
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "Sha256Digest".
  */
 export type Sha256Digest = string;
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionName".
  */
 export type DecisionName = string;
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AuthorityIdentifier".
  */
 export type AuthorityIdentifier = string;
 /**
  * A user-declared attribute name. Names beginning with '_' are reserved for Flaggo internal attributes.
  *
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AttributeName".
  */
 export type AttributeName = string;
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "MemberName".
  */
 export type MemberName = string;
 /**
  * An expression in the DecisionContract's expression_syntax.
  *
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "Expression".
  */
 export type Expression = string;
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "JsonValue".
  */
 export type JsonValue =
@@ -53,7 +53,7 @@ export type JsonValue =
 /**
  * A JSON Schema 2020-12 document in the bounded flaggo.value-schema/v1 profile.
  *
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ValueSchema".
  */
 export type ValueSchema =
@@ -65,51 +65,43 @@ export type ValueSchema =
   | ArrayValueSchema
   | ObjectValueSchema;
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AuthoredWhen".
  */
 export type AuthoredWhen = NaturalLanguageWhen | ExpressionWhen;
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "RuleReturn".
  */
 export type RuleReturn = LiteralReturn | ExpressionReturn;
 /**
- * The one application-owned OpenTelemetry signal selected for this evidence declaration.
- *
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "EvidenceSource".
- */
-export type EvidenceSource =
-  MetricEvidenceSource | LogEvidenceSource | SpanEvidenceSource | SpanEventEvidenceSource;
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "WarningIssue".
  */
 export type WarningIssue = ValidationIssue & {
   severity?: "warning";
 };
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ErrorIssue".
  */
 export type ErrorIssue = ValidationIssue & {
   severity?: "error";
 };
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionContractValidationResult".
  */
 export type DecisionContractValidationResult = ValidDecisionContract | InvalidDecisionContract;
 
 /**
- * Scoped DecisionContract acceptance and status models for the Flaggo Management API v4. Existing semantic content and digest algorithms are unchanged.
+ * Application intent, scoped decision versions and exact-target executable management.
  */
-export interface FlaggoManagementModelsV4 {}
+export interface FlaggoManagementModelsV5 {}
 /**
  * Declared tenant, application, and environment scope bound into an immutable deployed DecisionContract.
  *
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AuthorityScope".
  */
 export interface AuthorityScope {
@@ -118,7 +110,7 @@ export interface AuthorityScope {
   environment: AuthorityIdentifier;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "NullValueSchema".
  */
 export interface NullValueSchema {
@@ -126,7 +118,7 @@ export interface NullValueSchema {
   description?: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "BooleanValueSchema".
  */
 export interface BooleanValueSchema {
@@ -134,7 +126,7 @@ export interface BooleanValueSchema {
   description?: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "NumberValueSchema".
  */
 export interface NumberValueSchema {
@@ -147,7 +139,7 @@ export interface NumberValueSchema {
   description?: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "IntegerValueSchema".
  */
 export interface IntegerValueSchema {
@@ -160,7 +152,7 @@ export interface IntegerValueSchema {
   description?: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "StringValueSchema".
  */
 export interface StringValueSchema {
@@ -170,7 +162,7 @@ export interface StringValueSchema {
   description?: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ArrayValueSchema".
  */
 export interface ArrayValueSchema {
@@ -182,7 +174,7 @@ export interface ArrayValueSchema {
   description?: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ObjectValueSchema".
  */
 export interface ObjectValueSchema {
@@ -202,7 +194,7 @@ export interface ObjectValueSchema {
   description?: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "Attribute".
  */
 export interface Attribute {
@@ -210,7 +202,7 @@ export interface Attribute {
   schema: ValueSchema;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "Result".
  */
 export interface Result {
@@ -229,35 +221,35 @@ export interface Result {
       };
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "NaturalLanguageWhen".
  */
 export interface NaturalLanguageWhen {
   condition: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ExpressionWhen".
  */
 export interface ExpressionWhen {
   expression: Expression;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "LiteralReturn".
  */
 export interface LiteralReturn {
   value: JsonValue;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ExpressionReturn".
  */
 export interface ExpressionReturn {
   expression: Expression;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AuthoredRule".
  */
 export interface AuthoredRule {
@@ -267,7 +259,7 @@ export interface AuthoredRule {
   return: RuleReturn;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AuthoredExecutable".
  */
 export interface AuthoredExecutable {
@@ -279,185 +271,19 @@ export interface AuthoredExecutable {
   rules: AuthoredRule[];
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "LearningEvaluationPolicy".
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
+ * via the `definition` "ApplicationObjective".
  */
-export interface LearningEvaluationPolicy {
+export interface ApplicationObjective {
   /**
-   * A positive ISO 8601 duration expressing the minimum delay between completed analysis attempts.
+   * Original owner intent, or null if absent. Never the analyst's interpretation.
    */
-  interval: string;
+  declaration: string | null;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "LearningPolicy".
- */
-export interface LearningPolicy {
-  /**
-   * Automatically attempt atomic activation after an evidence-generated candidate passes validation and a current-contract check.
-   */
-  mode: "auto-activation";
-  evaluate: LearningEvaluationPolicy;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "EvidenceCorrelationAttribute".
- */
-export interface EvidenceCorrelationAttribute {
-  /**
-   * The OTLP envelope level containing the correlation attribute. parentSpan is valid only for spanEvent sources.
-   */
-  location: "resource" | "scope" | "signal" | "parentSpan";
-  /**
-   * Exact case-sensitive OpenTelemetry attribute key.
-   */
-  attribute: string;
-}
-/**
- * Maps every correlateBy contract attribute to one exact OpenTelemetry attribute location and key.
+ * Immutable scoped definition. Sort attributes by name. Recursively visit attribute and result schemas through properties and items, removing descriptions and sorting each present required array by ascending UTF-16 code units. Omit authored rule descriptions and use canonical flaggo.cel/v1 text for when.expression and return.expression. Preserve rule order and literal arrays, including defaults. SHA-256 hash the RFC 8785 canonical JSON. Application intent, scheduling and telemetry are not part of the definition.
  *
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "EvidenceCorrelationMap".
- */
-export interface EvidenceCorrelationMap {
-  [k: string]: EvidenceCorrelationAttribute;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "MetricEvidenceSource".
- */
-export interface MetricEvidenceSource {
-  kind: "metric";
-  /**
-   * Exact case-sensitive InstrumentationScope name.
-   */
-  scope: string;
-  /**
-   * Exact case-sensitive metric name.
-   */
-  name: string;
-  metricKind: "gauge" | "sum" | "histogram" | "exponentialHistogram" | "summary";
-  /**
-   * Exact case-sensitive metric unit. Use an empty string for a metric with no unit.
-   */
-  unit: string;
-  correlation: EvidenceCorrelationMap;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "LogEvidenceSource".
- */
-export interface LogEvidenceSource {
-  kind: "log";
-  /**
-   * Exact case-sensitive InstrumentationScope name.
-   */
-  scope: string;
-  /**
-   * Exact case-sensitive LogRecord event name.
-   */
-  name: string;
-  correlation: EvidenceCorrelationMap;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "SpanEvidenceSource".
- */
-export interface SpanEvidenceSource {
-  kind: "span";
-  /**
-   * Exact case-sensitive InstrumentationScope name.
-   */
-  scope: string;
-  /**
-   * Exact case-sensitive span name.
-   */
-  name: string;
-  correlation: EvidenceCorrelationMap;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "SpanEventEvidenceSource".
- */
-export interface SpanEventEvidenceSource {
-  kind: "spanEvent";
-  /**
-   * Exact case-sensitive InstrumentationScope name.
-   */
-  scope: string;
-  /**
-   * Exact case-sensitive parent span name.
-   */
-  spanName: string;
-  /**
-   * Exact case-sensitive span-event name.
-   */
-  name: string;
-  correlation: EvidenceCorrelationMap;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "Evidence".
- */
-export interface Evidence {
-  name: MemberName;
-  description?: string;
-  /**
-   * A user-declared attribute name. Names beginning with '_' are reserved for Flaggo internal attributes.
-   */
-  attribute: string;
-  /**
-   * Unordered set of contract attributes whose OpenTelemetry locations are declared by source.correlation.
-   *
-   * @maxItems 128
-   */
-  correlateBy: AttributeName[];
-  source: EvidenceSource;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "PrimaryObjective".
- */
-export interface PrimaryObjective {
-  evidence: MemberName;
-  direction: "minimize" | "maximize";
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "Guardrail".
- */
-export interface Guardrail {
-  name: MemberName;
-  description?: string;
-  expression: Expression;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "LearningObjective".
- */
-export interface LearningObjective {
-  primary: PrimaryObjective;
-  /**
-   * Guardrail names must be unique; order is non-semantic.
-   */
-  guardrails?: Guardrail[];
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "Learning".
- */
-export interface Learning {
-  policy: LearningPolicy;
-  /**
-   * One logical observed value per entry. Evidence names must be unique; order is non-semantic.
-   *
-   * @minItems 1
-   */
-  evidence: Evidence[];
-  objective: LearningObjective;
-}
-/**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionContract".
  */
 export interface DecisionContract {
@@ -472,10 +298,9 @@ export interface DecisionContract {
   attributes: Attribute[];
   result: Result;
   authoredExecutable?: AuthoredExecutable;
-  learning?: Learning;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ExecutableRule".
  */
 export interface ExecutableRule {
@@ -484,7 +309,7 @@ export interface ExecutableRule {
   return: RuleReturn;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionExecutable".
  */
 export interface DecisionExecutable {
@@ -496,14 +321,17 @@ export interface DecisionExecutable {
   rules: ExecutableRule[];
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AnalysisCandidateProvenance".
  */
 export interface AnalysisCandidateProvenance {
   /**
-   * Stable digest identity of the explicitly scoped workspace.
+   * Stable application workspace identity, independent of release, decision name and contract digest.
    */
   workspaceId: string;
+  /**
+   * Identifies one proposal in this workspace. Allocate distinct cycles for distinct targets, even in one application round. Preserve the original cycle and attempt on recovery.
+   */
   cycleId: string;
   attemptId: string;
   /**
@@ -512,18 +340,24 @@ export interface AnalysisCandidateProvenance {
   analysisManifestDigest: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AnalysisCandidateSubmission".
  */
 export interface AnalysisCandidateSubmission {
   /**
+   * Sealed target digest covering scope and name. Must equal the exact version in the route.
+   */
+  contractDigest: string;
+  /**
    * Ordered deterministic rules proposed for the exact contract digest.
+   *
+   * @minItems 1
    */
   rules: ExecutableRule[];
   provenance: AnalysisCandidateProvenance;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "AnalysisCandidateResult".
  */
 export interface AnalysisCandidateResult {
@@ -541,7 +375,7 @@ export interface AnalysisCandidateResult {
   created: boolean;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ManagedDecisionExecutable".
  */
 export interface ManagedDecisionExecutable {
@@ -555,7 +389,7 @@ export interface ManagedDecisionExecutable {
   provenance?: JsonValue;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionExecutableCatalog".
  */
 export interface DecisionExecutableCatalog {
@@ -572,7 +406,7 @@ export interface DecisionExecutableCatalog {
   nextCursor: string | null;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionExecutableHistory".
  */
 export interface DecisionExecutableHistory {
@@ -590,7 +424,7 @@ export interface DecisionExecutableHistory {
 /**
  * Optimistic-concurrency fence over both current runtime authority and the selected Candidate.
  *
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionExecutableActivationRequest".
  */
 export interface DecisionExecutableActivationRequest {
@@ -599,7 +433,7 @@ export interface DecisionExecutableActivationRequest {
   expectedCandidateStateVersion: number;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionExecutableActivationResult".
  */
 export interface DecisionExecutableActivationResult {
@@ -610,7 +444,7 @@ export interface DecisionExecutableActivationResult {
   supersededCandidateCount: number;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ValidationIssue".
  */
 export interface ValidationIssue {
@@ -623,7 +457,7 @@ export interface ValidationIssue {
   message: string;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "ValidDecisionContract".
  */
 export interface ValidDecisionContract {
@@ -632,7 +466,7 @@ export interface ValidDecisionContract {
   issues: WarningIssue[];
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "InvalidDecisionContract".
  */
 export interface InvalidDecisionContract {
@@ -643,27 +477,27 @@ export interface InvalidDecisionContract {
   issues: ValidationIssue[];
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionContractVersionSummary".
  */
 export interface DecisionContractVersionSummary {
   contractDigest: Sha256Digest;
   /**
-   * A version is deployed only after its generated default executable has been activated.
+   * The accepted version has an active executable. Its serving identity can change independently of the contract digest.
    */
   status: "ready";
   acceptedAt: string;
   activeExecutableDigest: Sha256Digest;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionContractVersion".
  */
 export interface DecisionContractVersion {
   name: DecisionName;
   contractDigest: Sha256Digest;
   /**
-   * A version is deployed only after its generated default executable has been activated.
+   * The accepted version has an active executable. Its serving identity can change independently of the contract digest.
    */
   status: "ready";
   acceptedAt: string;
@@ -685,47 +519,34 @@ export interface DecisionContract1 {
   attributes: Attribute[];
   result: Result;
   authoredExecutable?: AuthoredExecutable;
-  learning?: Learning;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "CurrentContractCatalogEntry".
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
+ * via the `definition` "ContractVersionCatalogEntry".
  */
-export interface CurrentContractCatalogEntry {
-  contractDigest: Sha256Digest;
-  contract: DecisionContract2;
-}
-/**
- * The complete immutable current deployed contract whose authority and semantic content are covered by contractDigest.
- */
-export interface DecisionContract2 {
-  authority: AuthorityScope;
+export interface ContractVersionCatalogEntry {
   name: DecisionName;
-  expression_syntax: "flaggo.cel/v1";
-  /**
-   * User-declared runtime attributes. Attribute names must be unique; order is non-semantic.
-   *
-   * @maxItems 128
-   */
-  attributes: Attribute[];
-  result: Result;
-  authoredExecutable?: AuthoredExecutable;
-  learning?: Learning;
+  contractDigest: Sha256Digest;
+  activeExecutableDigest: Sha256Digest;
 }
 /**
- * Current-contract catalog within one explicitly authorized resource scope. Transport ETags detect changes but are not evidence, provenance, or checkpoint identity.
- *
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
- * via the `definition` "CurrentContractCatalog".
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
+ * via the `definition` "ContractVersionCatalog".
  */
-export interface CurrentContractCatalog {
+export interface ContractVersionCatalog {
   /**
-   * Current deployed contracts ordered by authority tenant, application, environment, contract name, and contractDigest.
+   * One entry per visible accepted digest in this application, sorted by name then contractDigest ascending (ordinal).
+   *
+   * @maxItems 200
    */
-  contracts: CurrentContractCatalogEntry[];
+  versions: ContractVersionCatalogEntry[];
+  /**
+   * Opaque continuation in the same scope, or null on the final page.
+   */
+  nextCursor: string | null;
 }
 /**
- * This interface was referenced by `FlaggoManagementModelsV4`'s JSON-Schema
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
  * via the `definition` "DecisionContractVersionList".
  */
 export interface DecisionContractVersionList {
@@ -739,4 +560,22 @@ export interface DecisionContractVersionList {
    * Opaque cursor for the next page, or null when this is the final page.
    */
   nextCursor: string | null;
+}
+/**
+ * Validate the authority-free file here. Inject the manifest authority once, then validate and digest the scoped DecisionContract.
+ *
+ * This interface was referenced by `FlaggoManagementModelsV5`'s JSON-Schema
+ * via the `definition` "DecisionContractDefinition".
+ */
+export interface DecisionContractDefinition {
+  name: DecisionName;
+  expression_syntax: "flaggo.cel/v1";
+  /**
+   * User-declared runtime attributes. Attribute names must be unique; order is non-semantic.
+   *
+   * @maxItems 128
+   */
+  attributes: Attribute[];
+  result: Result;
+  authoredExecutable?: AuthoredExecutable;
 }

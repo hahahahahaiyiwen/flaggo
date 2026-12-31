@@ -17,7 +17,7 @@ published and retrievable there.
 
 It versions Flaggo event names and attributes for schema-aware telemetry
 consumers. The complete current event shapes are defined separately by
-`../schemas/telemetry-events-v1.schema.json`; an OpenTelemetry Schema File
+`../schemas/telemetry-events-v2.schema.json`; an OpenTelemetry Schema File
 describes transformations between semantic-convention versions rather than the
 full valid shape of a `LogRecord`.
 
@@ -70,7 +70,7 @@ The receipt records SDK receipt, **not** use, outcome, success of the business
 operation or causal effect. There is no `decision.applied` event. Analysis can
 look for links in ordinary signals but must preserve gaps. See the
 [projection and read contract](../../modules/evidence-store/README.md#staged-application-telemetry).
-SDK emission and worker cutover belong to #117 and #116 respectively.
+The SDK emits this shape; worker cutover is tracked in #116.
 
 ## Flaggo OTLP/HTTP profile
 

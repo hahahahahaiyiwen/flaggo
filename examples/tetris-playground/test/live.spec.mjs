@@ -163,8 +163,8 @@ function readLiveEvidence(path) {
     for (const row of rows) {
       const attributes = JSON.parse(row.attributes);
       if (row.signal_name === "flaggo.decision.received") {
-        const session = attribute(attributes, "flaggo.correlation.session_id");
-        const exposure = attribute(attributes, "flaggo.correlation.exposure_id");
+        const { session_id: session, exposure_id: exposure } =
+          JSON.parse(attribute(attributes, "flaggo.input.attributes.json"));
         receipts.set(`${session}|${exposure}`, JSON.parse(attribute(attributes, "flaggo.result.json")));
       } else if (row.signal_name.startsWith("tetris.experience.")) {
         const pointValue = JSON.parse(row.value);

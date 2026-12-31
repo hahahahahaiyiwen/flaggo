@@ -18,3 +18,4 @@ export interface StandaloneValidator {
 
 export const validateRuntimeInput: StandaloneValidator;
 export const validateRuntimeDecision: StandaloneValidator;
+export const validateDecisionInputs: StandaloneValidator;

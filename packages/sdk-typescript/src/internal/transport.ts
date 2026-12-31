@@ -45,6 +45,7 @@ export interface TransportRequest<T> {
   readonly method: "GET" | "POST" | "PUT";
   readonly path: string;
   readonly body?: unknown;
+  readonly stringByteLimit?: number;
   readonly options?: RequestOptions;
   readonly successStatuses: readonly number[];
   readonly responseDescription: string;
@@ -434,7 +435,7 @@ export function createTransport(
       const timeoutMs = options.timeoutMs ?? configuration.timeoutMs;
       const serialized = request.body === undefined
         ? undefined
-        : serializeJson(request.body);
+        : serializeJson(request.body, request.stringByteLimit);
       if (serialized !== undefined) {
         request.validateBody?.(serialized.value);
       }

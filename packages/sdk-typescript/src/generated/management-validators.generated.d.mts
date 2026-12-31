@@ -16,6 +16,9 @@ export interface StandaloneValidator {
   errors: readonly SchemaValidationError[] | null;
 }
 
+export const validateApplicationObjective: StandaloneValidator;
+export const validateContractVersionCatalog: StandaloneValidator;
+export const validateDecisionContractDefinition: StandaloneValidator;
 export const validateDecisionContract: StandaloneValidator;
 export const validateDecisionContractValidationResult: StandaloneValidator;
 export const validateDecisionContractVersion: StandaloneValidator;

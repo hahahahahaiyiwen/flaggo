@@ -87,26 +87,23 @@ attributes do not match, allowing the Decision Service to return the contract
 default. Transport retries reuse the exact serialized input while resolving
 the executable active for each later attempt.
 
-After a successful response, `decide()` emits a Flaggo OTLP logs mapping event
-named `flaggo.decision.received` through `@opentelemetry/api-logs`. That event
-is a raw decision observation, not proof that the app applied the result and
-not clean learning evidence by itself. If no OpenTelemetry logger provider is
-configured, the API behaves as a no-op.
+After a validated success, `decide()` emits one `flaggo.decision.received`
+log through `@opentelemetry/api-logs`, even if transport retried. A failed
+call emits none. Without a logger provider the logging API is a no-op.
 
-Applications emit potentially relevant outcomes through their normal
-OpenTelemetry logs, metrics, spans, and span events. Each learning evidence
-declaration identifies exactly one application signal source. The receiver
-independently authenticates the producer and authorizes every Resource's
-declared scope before durably appending the complete request with its trusted
-authorization envelope. A missing or forbidden scope rejects the whole batch.
-The asynchronous materializer rechecks the envelope and derives
-`AuthorityScope + SourceKey`, checks active route reference counts, and stores
-each shared observation once. Exact contract association, predicates, and
-correlation mappings are evaluated during analysis.
+**All supplied decision inputs enter the telemetry pipeline.** Receipt v2
+stores the original serialized application attributes in
+`flaggo.input.attributes.json`, including nested values and explicit nulls.
+It excludes the SDK's `_random` and `currentExposure`. Only send inputs
+appropriate for the application's telemetry destinations.
 
-`flaggo.decision.received` remains a built-in protocol observation that the
-materializer always recognizes. Its digest identifies the decision that
-occurred; ordinary application evidence carries no contract digest.
+A receipt records the exact decision returned, not whether the application
+used it. Emit actual use and outcomes through ordinary logs, metrics and
+traces. Preserve shared request or trace context where appropriate so
+Analysis can investigate associations across decisions. No contract declares
+telemetry sources or correlation rules. The application can report its release
+as `service.version` on the OpenTelemetry Resource; this is metadata, not a
+runtime selector. Missing release metadata remains unknown.
 
 Applications can add Flaggo as a direct OTLP/HTTP JSON destination through the
 optional OpenTelemetry integration entry:
@@ -178,8 +175,9 @@ to compose different standard processors or readers.
 
 ## Contract management
 
-The management client exposes dry-run validation, idempotent deployment,
-current-version lookup, paginated history, and exact-version lookup.
+The Management v5 client exposes dry-run validation, idempotent deployment,
+current and exact reads, paginated history, the application catalog and
+optional owner intent. Decision definitions reject `learning` and `objective`.
 
 ```ts
 import {
@@ -214,18 +212,39 @@ const exact = await contracts.getVersion(
   deployed.value.contractDigest,
 );
 console.log(exact.value.contract);
+
+const page = await contracts.getVersionCatalog({ limit: 50 });
+// Follow page.value.nextCursor in the same scope until it is null.
+console.log(page.value.versions);
+
+// Independent owner operations, not deployment steps.
+await contracts.putObjective({ declaration: "Reduce queue delay without losing jobs." });
+const { value: objective } = await contracts.getObjective();
+console.log(objective.declaration);
+await contracts.putObjective({ declaration: null }); // Explicitly clear owner intent.
 ```
 
+The catalog includes older accepted versions and each version's active
+executable digest. It does not describe live releases. An absent declaration
+allows Analysis to infer a goal. A failed read is not absence. The serialized
+objective must fit within 256 KiB, without a separate 16 KiB declaration limit.
+Writes do not automatically retry: after an uncertain response, read before
+replacing intent.
+
 `bindDecisionContract` represents the deployment boundary: deployment tooling
-uses the manifest authority to produce the complete scoped contract before
-validation or deployment. `deploy` performs local wire-shape validation before
+binds every definition to the manifest authority and checks the serialized
+size and JSON limits before the first PUT. This preflight does not roll back
+earlier deployments if a later request fails on the server.
+`deploy` performs local wire-shape validation before
 sending the authoritative `PUT`. Use `validate` separately when an authoring or
 CI workflow needs server-side semantic diagnostics without mutation; it is not
 a prerequisite for deployment.
 
 The server computes the contract digest over authority and semantic content,
-then computes the executable digest. `getCurrent` is a management projection
-only; runtime clients always use an exact digest.
+not owner intent. `getCurrent` is a management projection only. Keep the
+generated configuration with its release: deploying B with `maxRetries` R2
+and the same `timeoutMs` T1 does not change A's R1/T1 bindings. Neither
+deployment reads or writes the application objective.
 
 ## Errors and response metadata
 

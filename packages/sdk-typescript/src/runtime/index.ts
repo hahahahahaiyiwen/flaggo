@@ -16,7 +16,6 @@ export {
 export {
   createFlaggoTelemetry,
   recordDecisionReceived,
-  type CorrelationAttributes,
   type DecisionReceivedTelemetryInput,
   type DecisionTelemetryContext,
   type FlaggoTelemetry,

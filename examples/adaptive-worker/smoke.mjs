@@ -127,7 +127,7 @@ async function runSmoke(lifecycle) {
         event.instrumentationScope.name === "adaptive-worker.app"
       ));
     assert.equal(
-      decisionEvents[0].attributes["flaggo.correlation.workerId"],
+      JSON.parse(decisionEvents[0].attributes["flaggo.input.attributes.json"]).workerId,
       "adaptive-worker-1",
     );
     assert.equal(

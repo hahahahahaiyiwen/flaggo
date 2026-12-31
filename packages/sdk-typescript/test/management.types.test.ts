@@ -31,6 +31,8 @@ it("infers deployment result types from the submitted contract", () => {
   const client = {} as ContractClient;
 
   expectTypeOf(definition).not.toHaveProperty("authority");
+  expectTypeOf(definition).not.toHaveProperty("learning");
+  expectTypeOf(contract).not.toHaveProperty("learning");
   expectTypeOf(contract.authority.tenant).toEqualTypeOf<string>();
   if (false) {
     expectTypeOf(client.deploy(contract)).toEqualTypeOf<
