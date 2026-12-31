@@ -58,6 +58,53 @@ fn resource() -> ContractResourceId {
 }
 
 #[tokio::test]
+async fn intent_and_all_accepted_versions_survive_reopening_without_a_current_pointer() {
+    let (directory, store, pool) = fixture().await;
+    store.initialize(None).await.unwrap();
+    let scope = resource().scope;
+    let intent = "  Improve success  ";
+    store
+        .replace_objective(&scope, Some(intent), None)
+        .await
+        .unwrap();
+    store.put(&version(1), None).await.unwrap();
+    store.put(&version(2), None).await.unwrap();
+    store.close().await;
+    pool.close().await;
+
+    let reopened = SqliteContractVersionStore::open(directory.path().join("state.db"), None)
+        .await
+        .unwrap();
+    reopened.initialize(None).await.unwrap();
+    assert_eq!(
+        reopened.objective(&scope, None).await.unwrap().as_deref(),
+        Some(intent)
+    );
+    assert_eq!(
+        reopened
+            .catalog(&scope, 2, None, None)
+            .await
+            .unwrap()
+            .versions
+            .len(),
+        2
+    );
+    assert!(
+        reopened
+            .get_current(&resource(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    reopened
+        .replace_objective(&scope, None, None)
+        .await
+        .unwrap();
+    assert_eq!(reopened.objective(&scope, None).await.unwrap(), None);
+    reopened.close().await;
+}
+
+#[tokio::test]
 async fn immutable_canonical_versions_persist_with_exact_timestamps_and_schema() {
     let (directory, store, pool) = fixture().await;
     assert!(!store.is_available(None).await.unwrap());
@@ -227,13 +274,26 @@ async fn history_cursor_matches_tied_timestamp_order_and_missing_selection_is_at
             .collect::<Vec<_>>(),
         expected
     );
+    let scope = resource().scope;
+    let page = store.catalog(&scope, 1, None, None).await.unwrap();
+    let cursor = page.next_cursor.as_deref().unwrap();
+    let rest = store.catalog(&scope, 2, Some(cursor), None).await.unwrap();
+    assert!(rest.next_cursor.is_none());
     assert_eq!(
+        page.versions
+            .iter()
+            .chain(&rest.versions)
+            .map(|v| &v.contract_digest)
+            .collect::<Vec<_>>(),
+        expected.iter().rev().collect::<Vec<_>>()
+    );
+    let mut foreign = scope.clone();
+    foreign.environment = "other".into();
+    assert!(
         store
-            .list_all_current(&resource().scope, None)
+            .catalog(&foreign, 1, Some(cursor), None)
             .await
-            .unwrap()
-            .len(),
-        1
+            .is_err()
     );
     store.close().await;
     pool.close().await;

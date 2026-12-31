@@ -563,16 +563,8 @@ fn expression_validator_returns_references_and_rejects_undeclared_attributes() {
 }
 
 #[test]
-fn syntax_only_validation_does_not_type_check_guardrail_declarations() {
+fn canonicalization_preserves_literals() {
     let compiler = ExpressionCompiler::default();
-    let syntax = compiler.validate_syntax("sum( evidence.recovery_failure )<= 0");
-    assert!(syntax.is_valid);
-    assert_eq!(
-        syntax.canonical_expression.as_deref(),
-        Some("sum(evidence.recovery_failure) <= 0")
-    );
-    assert!(syntax.referenced_attributes.is_empty());
-    assert!(!compiler.validate_syntax("not valid {").is_valid);
     assert_eq!(
         compiler.canonicalize("{'a': [1, 2]}['a']").unwrap(),
         "{\"a\": [1, 2]}[\"a\"]"

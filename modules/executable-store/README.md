@@ -9,6 +9,9 @@ The latter constructs both logical stores over one pool and commits
 accepted-ready publication and digest-checked admission atomically. It is the
 local management app's adapter; raw store writes remain lower-level test and
 migration facilities, not a substitute for application admission.
+`ContractAuthority` also exposes scoped owner intent and paged accepted
+versions. The adapter delegates these to Contract Store. Intent does not
+participate in publication or change serving state for any version.
 Explicit initialization owns component schema **v6**. Existing executable-v4/v5
 and contract-v3 state requires the explicit Contract Service scoped migration;
 both logical stores migrate in one transaction. Failure rolls back both stores,

@@ -16,7 +16,7 @@ strings never become dimensions.
 
 Request bodies accept `application/json`, including parameters, and are limited
 to exactly 262,144 bytes even without Content-Length. Only native JSON faults
-become invalid-body problems. Invalid Unicode, missing polymorphic discriminators,
+become invalid-body problems. Invalid Unicode,
 serialization and transport failures retain their distinct typed error paths for
 the application mapper. The HTTP comparison currently asserts native parser
 diagnostic categories and prefixes, not byte-identical diagnostic suffixes.
@@ -36,7 +36,9 @@ exactly once after authentication and successful resource/action authorization,
 before invoking the handler. The trait uses `async_trait`; `RequestAdmission`
 and `RequestAdmissionError` are exported from `flaggo_service_hosting`.
 The callback receives the same authenticated principal, decoded routed scope,
-optional contract name (`None` for catalog), and operation as authorization.
+optional contract name (`None` for catalog and objective), and operation as authorization.
+`ReadObjective` (GET/HEAD) may be granted to Analysis without granting the
+owner's `WriteObjective` (PUT). `ReadCatalog` is a separate application permission.
 Body declarations never select the charged resource.
 
 The default returns `RequestAdmission::Accepted` without metering, preserving
@@ -45,8 +47,7 @@ adapter charges **one unit per accepted authorized request attempt**, not per
 successful response or logical SDK operation. Later validation errors, missing
 resources, conflicts, dependency failures and cancellation do not refund a
 charge. Retrying, including a retry with identical input, is a new attempt.
-HEAD and conditional catalog requests are attempts even if the handler would
-return an empty body or 304.
+HEAD and paginated catalog requests count as attempts even for empty results.
 
 | Callback result | Shared HTTP result |
 | --- | --- |

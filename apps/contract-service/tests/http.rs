@@ -19,7 +19,7 @@ use support::{Fixture, Server, contract, submission};
 use tower::ServiceExt as _;
 
 const NAME: &str = "tetris.dropInterval";
-const BASE: &str = "/v4/tenants/local/applications/tetris/environments/integration/decision-contracts/tetris.dropInterval";
+const BASE: &str = "/v5/tenants/local/applications/tetris/environments/integration/decision-contracts/tetris.dropInterval";
 
 fn resource(name: &str) -> ContractResourceId {
     ContractResourceId::new(
@@ -257,10 +257,11 @@ async fn request_quota_precedes_management_missing_resource_invalid_body_and_con
 }
 
 #[tokio::test]
-async fn request_quota_counts_head_and_conditional_catalog_attempts() {
+async fn request_quota_counts_head_and_catalog_attempts() {
     let fixture = Fixture::new().await;
     fixture.deploy(&contract()).await;
-    let catalog = "/v4/tenants/local/applications/tetris/environments/integration/decision-contract-catalog/current";
+    let catalog =
+        "/v5/tenants/local/applications/tetris/environments/integration/decision-contract-catalog";
     for result in [quota_exceeded(), Ok(RequestAdmission::Accepted)] {
         let security = request_quota(result);
         let router = flaggo_contract_service::router(fixture.lifecycle.clone(), security.clone());
@@ -272,19 +273,13 @@ async fn request_quota_counts_head_and_conditional_catalog_attempts() {
                 Operation::ReadContract,
                 StatusCode::OK,
             ),
-            (
-                "GET",
-                catalog,
-                None,
-                Operation::ReadCatalog,
-                StatusCode::NOT_MODIFIED,
-            ),
+            ("GET", catalog, None, Operation::ReadCatalog, StatusCode::OK),
             (
                 "HEAD",
                 catalog,
                 None,
                 Operation::ReadCatalog,
-                StatusCode::NOT_MODIFIED,
+                StatusCode::OK,
             ),
         ] {
             security.calls.lock().unwrap().clear();
@@ -313,14 +308,12 @@ async fn request_quota_counts_head_and_conditional_catalog_attempts() {
                 vec![(name.map(str::to_owned), operation)]
             );
             if result == Ok(RequestAdmission::Accepted) {
-                if operation == Operation::ReadCatalog {
-                    assert!(response.headers().contains_key("etag"));
-                }
-                assert!(
+                assert_eq!(
                     to_bytes(response.into_body(), 4096)
                         .await
                         .unwrap()
-                        .is_empty()
+                        .is_empty(),
+                    method == "HEAD"
                 );
             } else {
                 assert_eq!(response.headers()["retry-after"], "13");
@@ -375,7 +368,8 @@ async fn request_quota_does_not_preempt_route_and_scope_failures() {
         assert!(security.calls.lock().unwrap().is_empty());
     }
     // The existing route middleware infers an operation before method dispatch.
-    let catalog = "/v4/tenants/local/applications/tetris/environments/integration/decision-contract-catalog/current";
+    let catalog =
+        "/v5/tenants/local/applications/tetris/environments/integration/decision-contract-catalog";
     for (result, expected) in [
         (quota_exceeded(), StatusCode::TOO_MANY_REQUESTS),
         (
@@ -441,6 +435,251 @@ fn version_path(version: &Value) -> String {
     )
 }
 
+macro_rules! management {
+    ($case:literal) => {
+        serde_json::from_str::<Value>(include_str!(concat!(
+            "../../../contracts/fixtures/management-v5/",
+            $case,
+            ".json"
+        )))
+        .unwrap()
+    };
+}
+
+#[tokio::test]
+async fn application_intent_is_independent_of_version_discovery_and_serving() {
+    let fixture = Fixture::new().await;
+    let absent = management!("objective-absent");
+    let objective = absent["request"]["path"].as_str().unwrap();
+    let declaration = management!("objective-declare")["request"]["body"].clone();
+    let empty = &absent["expected"]["body"];
+    assert_eq!(&request(&fixture, "GET", objective, None).await.2, empty);
+    for _ in 0..2 {
+        let (status, _, body) =
+            request(&fixture, "PUT", objective, Some(declaration.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, declaration);
+    }
+    let r1 = management!("deploy-r1");
+    let r2 = management!("deploy-r2");
+    let base = r1["request"]["path"].as_str().unwrap();
+    let mut accepted = Vec::new();
+    for case in [&r1, &r2] {
+        let input = case["request"]["body"].clone();
+        let (status, headers, version) = request(&fixture, "PUT", base, Some(input.clone())).await;
+        assert_eq!(status, StatusCode::CREATED, "{version}");
+        assert_eq!(
+            headers["location"],
+            case["expected"]["headers"]["Location"].as_str().unwrap()
+        );
+        let mut expected = case["expected"]["body"].clone();
+        expected["acceptedAt"] = version["acceptedAt"].clone();
+        let contract: DecisionContract = flaggo_contract::strict_json::deserialize(
+            &serde_json::to_vec(&expected["contract"]).unwrap(),
+        )
+        .unwrap();
+        expected["contract"] = flaggo_contract::strict_json::to_value(&contract).unwrap();
+        assert_eq!(version, expected);
+        let (status, _, retry) = request(&fixture, "PUT", base, Some(input)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(retry, version);
+        accepted.push(version);
+    }
+    let catalog = management!("catalog");
+    let path = catalog["request"]["path"].as_str().unwrap();
+    let expected = &catalog["expected"]["body"];
+    assert_eq!(&request(&fixture, "GET", path, None).await.2, expected);
+    let first = request(&fixture, "GET", &format!("{path}?limit=1"), None)
+        .await
+        .2;
+    let cursor = first["nextCursor"].as_str().unwrap();
+    let next = format!("{path}?limit=1&cursor={cursor}");
+    let second = request(&fixture, "GET", &next, None).await.2;
+    assert_eq!(first["versions"], json!([expected["versions"][0]]));
+    assert_eq!(
+        second,
+        json!({"versions":[expected["versions"][1]],"nextCursor":null})
+    );
+    for query in ["limit=0", "limit=201", "cursor=bad", "cursor="] {
+        assert_eq!(
+            request(&fixture, "GET", &format!("{path}?{query}"), None)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let foreign = |path: &str| path.replace("/test/", "/prod/");
+    assert_eq!(
+        &request(&fixture, "GET", &foreign(objective), None).await.2,
+        empty
+    );
+    assert_eq!(
+        request(&fixture, "GET", &foreign(path), None).await.2,
+        json!({"versions":[],"nextCursor":null})
+    );
+    assert_eq!(
+        request(&fixture, "GET", &foreign(&next), None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let read = management!("read-r1");
+    let exact = read["request"]["path"].as_str().unwrap();
+    assert_eq!(
+        request(&fixture, "GET", &foreign(exact), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    for replacement in [
+        json!({"declaration":"  Reduce latency.  "}),
+        empty.clone(),
+        empty.clone(),
+    ] {
+        assert_eq!(
+            request(&fixture, "PUT", objective, Some(replacement.clone()))
+                .await
+                .2,
+            replacement
+        );
+        assert_eq!(
+            request(&fixture, "GET", objective, None).await.2,
+            replacement
+        );
+        assert_eq!(request(&fixture, "GET", exact, None).await.2, accepted[0]);
+        assert_eq!(request(&fixture, "GET", base, None).await.2, accepted[1]);
+        assert_eq!(&request(&fixture, "GET", path, None).await.2, expected);
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn v5_rejects_learning_and_implicit_clears_without_changing_intent() {
+    let fixture = Fixture::new().await;
+    let valid = management!("validate-authored");
+    let validate = valid["request"]["path"].as_str().unwrap();
+    let base = validate.strip_suffix("/validate").unwrap();
+    assert_eq!(
+        request(
+            &fixture,
+            "POST",
+            validate,
+            Some(valid["request"]["body"].clone())
+        )
+        .await
+        .2,
+        valid["expected"]["body"]
+    );
+    let declared = management!("objective-declare");
+    let objective = declared["request"]["path"].as_str().unwrap();
+    request(
+        &fixture,
+        "PUT",
+        objective,
+        Some(declared["request"]["body"].clone()),
+    )
+    .await;
+    for sample in management!("invalid")["rejectedSamples"]
+        .as_array()
+        .unwrap()
+    {
+        let path = match sample["schemaRef"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+        {
+            "DecisionContract" => base,
+            "ApplicationObjective" => objective,
+            _ => continue,
+        };
+        assert_eq!(
+            request(&fixture, "PUT", path, Some(sample["body"].clone()))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{sample}"
+        );
+    }
+    for body in [json!([null]), Value::Null, json!({"declaration": false})] {
+        assert_eq!(
+            request(&fixture, "PUT", objective, Some(body)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let mismatch = management!("scope-mismatch");
+    assert_eq!(
+        request(
+            &fixture,
+            "PUT",
+            mismatch["request"]["path"].as_str().unwrap(),
+            Some(mismatch["request"]["body"].clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(&fixture, "GET", base, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&fixture, "GET", objective, None).await.2,
+        declared["expected"]["body"]
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn objective_read_and_write_are_separately_authorized_before_body_handling() {
+    struct Reader;
+
+    #[async_trait::async_trait]
+    impl RequestSecurity for Reader {
+        async fn authenticate(&self, _: &HeaderMap) -> Result<Principal, SecurityError> {
+            Ok(Principal {
+                subject: "analysis".into(),
+            })
+        }
+
+        async fn authorize(
+            &self,
+            _: &Principal,
+            scope: &ResourceScope,
+            name: Option<&str>,
+            operation: Operation,
+        ) -> Result<Access, SecurityError> {
+            assert_eq!(scope, &resource(NAME).scope);
+            assert_eq!(name, None);
+            Ok(match operation {
+                Operation::ReadObjective => Access::Allowed,
+                Operation::WriteObjective => Access::Forbidden,
+                _ => panic!("unexpected objective operation: {operation:?}"),
+            })
+        }
+    }
+
+    let fixture = Fixture::new().await;
+    let path = "/v5/tenants/local/applications/tetris/environments/integration/objective";
+    let app = flaggo_contract_service::router(fixture.lifecycle.clone(), Arc::new(Reader));
+    for (method, status) in [
+        ("GET", StatusCode::OK),
+        ("HEAD", StatusCode::OK),
+        ("PUT", StatusCode::FORBIDDEN),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn validation_deployment_readiness_catalog_and_paging() {
     let fixture = Fixture::new().await;
@@ -456,7 +695,7 @@ async fn validation_deployment_readiness_catalog_and_paging() {
     assert_eq!(validation["status"], "valid");
     assert_eq!(
         validation["contractDigest"],
-        "sha256:7394e6ec3d9eee8d559c4e5b44b15fb5ab7827e5307d5877f369ba0c9ded8098"
+        "sha256:d77bb21738f73840a5e45635468a361287b2b1b0abe4d975f311de23192131cf"
     );
     assert_eq!(
         request(&fixture, "GET", BASE, None).await.0,
@@ -475,7 +714,7 @@ async fn validation_deployment_readiness_catalog_and_paging() {
         BASE.to_string(),
         version_path(&version),
         format!(
-            "/V4/TENANTS/local/APPLICATIONS/tetris/ENVIRONMENTS/integration/DECISION-CONTRACTS/{NAME}/"
+            "/V5/TENANTS/local/APPLICATIONS/tetris/ENVIRONMENTS/integration/DECISION-CONTRACTS/{NAME}/"
         ),
     ] {
         let (status, _, body) = request(&fixture, "GET", &path, None).await;
@@ -485,37 +724,14 @@ async fn validation_deployment_readiness_catalog_and_paging() {
     let (_, _, catalog) = request(
         &fixture,
         "GET",
-        "/v4/tenants/local/applications/tetris/environments/integration/decision-contract-catalog/current",
+        "/v5/tenants/local/applications/tetris/environments/integration/decision-contract-catalog",
         None,
     )
     .await;
-    assert_eq!(catalog["contracts"].as_array().unwrap().len(), 1);
-    assert_eq!(catalog["contracts"][0]["contract"], version["contract"]);
-    let (_, etag) = fixture
-        .lifecycle
-        .catalog(&resource(NAME).scope)
-        .await
-        .unwrap();
-    for header in [etag.clone(), format!("\"other\", {etag}"), "*".into()] {
-        let response = router(fixture.lifecycle.clone())
-            .oneshot(
-                Request::builder()
-                    .uri("/v4/tenants/local/applications/tetris/environments/integration/decision-contract-catalog/current")
-                    .header("if-none-match", header)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
-        assert_eq!(response.headers()["etag"], etag);
-        assert!(
-            to_bytes(response.into_body(), 1024)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
+    assert_eq!(
+        catalog["versions"][0]["contractDigest"],
+        version["contractDigest"]
+    );
     let mut changed = contract();
     changed["result"]["default"] = 600.into();
     let newer = fixture.deploy(&changed).await;
@@ -744,7 +960,6 @@ async fn typed_projections_preserve_raw_numbers_and_leading_source_discriminator
     for path in [
         BASE.to_string(),
         version_path(&version),
-        "/v4/tenants/local/applications/tetris/environments/integration/decision-contract-catalog/current".into(),
         format!("{}/executables", version_path(&version)),
         format!("{}/executables/history", version_path(&version)),
     ] {
@@ -861,9 +1076,15 @@ async fn native_faults_provenance_validation_and_dependency_failures() {
         assert_eq!(response.status(), status, "{body}");
     }
     fixture.contracts.close().await;
-    let response = request(&fixture, "GET", BASE, None).await;
-    assert_eq!(response.0, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(response.1["retry-after"], "1");
+    for path in [
+        BASE,
+        "/v5/tenants/local/applications/tetris/environments/integration/objective",
+        "/v5/tenants/local/applications/tetris/environments/integration/decision-contract-catalog",
+    ] {
+        let response = request(&fixture, "GET", path, None).await;
+        assert_eq!(response.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.1["retry-after"], "1");
+    }
     fixture.close().await;
 }
 
@@ -962,7 +1183,7 @@ async fn worker_rejects_corruption_without_rewriting_and_continues_other_contrac
             &fixture,
             "POST",
             &format!(
-                "/v4/tenants/local/applications/tetris/environments/integration/decision-contracts/tetris.other/versions/{}/candidates",
+                "/v5/tenants/local/applications/tetris/environments/integration/decision-contracts/tetris.other/versions/{}/candidates",
                 second["contractDigest"].as_str().unwrap()
             ),
             Some(submission("valid", "true", 400)),
@@ -1014,33 +1235,8 @@ async fn worker_rejects_corruption_without_rewriting_and_continues_other_contrac
 }
 
 #[tokio::test]
-async fn worker_rejects_absent_policy_and_uses_atomic_currentness_fences() {
+async fn worker_uses_atomic_currentness_fences() {
     let fixture = Fixture::new().await;
-    let mut document = contract();
-    document.as_object_mut().unwrap().remove("learning");
-    let version = fixture.deploy(&document).await;
-    let admitted = request(
-        &fixture,
-        "POST",
-        &format!("{}/candidates", version_path(&version)),
-        Some(submission("no-policy", "true", 300)),
-    )
-    .await
-    .2;
-    ActivationWorker::new(fixture.lifecycle.clone())
-        .run_once()
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture
-            .executables
-            .get(admitted["executableDigest"].as_str().unwrap(), None)
-            .await
-            .unwrap()
-            .unwrap()
-            .state,
-        flaggo_executable_store::ExecutableLifecycleState::Inactive
-    );
     let version = fixture.deploy(&contract()).await;
     let admitted = request(
         &fixture,
@@ -1304,7 +1500,8 @@ async fn real_otlp_contains_bounded_contract_metrics_nested_spans_and_lifecycle_
     assert_eq!(invalid.status(), 422);
     for path in [
         BASE.to_string(),
-        "/v4/tenants/local/applications/tetris/environments/integration/decision-contract-catalog/current".into(),
+        "/v5/tenants/local/applications/tetris/environments/integration/decision-contract-catalog"
+            .into(),
         format!("{BASE}/versions"),
         format!("{path}/executables/history"),
     ] {
@@ -1565,7 +1762,7 @@ async fn actual_dotnet_management_and_cross_producer_activation() {
         let version: Value = response.json().await.unwrap();
         assert_eq!(
             version["contractDigest"],
-            "sha256:7394e6ec3d9eee8d559c4e5b44b15fb5ab7827e5307d5877f369ba0c9ded8098"
+            "sha256:d77bb21738f73840a5e45635468a361287b2b1b0abe4d975f311de23192131cf"
         );
         drop(produced);
         let reference = Server::dotnet(

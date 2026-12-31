@@ -8,7 +8,6 @@ rust-version.workspace = true
 
 [dependencies]
 indexmap = { version = "2.13", features = ["serde"] }
-regex = "1.12"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_jcs = "=0.2.0"

@@ -2,13 +2,13 @@ use crate::{
     ContractObservability, INSTRUMENTATION_SCOPE,
     error::{Result, ServiceError},
     models::{
-        ActivationResult, CandidateResult, ContractVersion, CurrentCatalog, CurrentCatalogEntry,
-        ExecutableCatalog, ExecutableHistory, ExecutableListing, ManagedExecutable, VersionList,
-        VersionSummary,
+        ActivationResult, CandidateResult, ContractVersion, ContractVersionCatalog,
+        ContractVersionCatalogEntry, ExecutableCatalog, ExecutableHistory, ExecutableListing,
+        ManagedExecutable, VersionList, VersionSummary,
     },
 };
 use flaggo_contract::{
-    AnalysisCandidateSubmission, ContractResourceId, DecisionContract,
+    AnalysisCandidateSubmission, ApplicationObjective, ContractResourceId, DecisionContract,
     DecisionContractValidationResult, DecisionExecutable, DecisionExecutableActivationRequest,
     ExecutableRule, JsonValue, ResourceScope, RuleWhen,
     digests::is_sha256_digest,
@@ -22,7 +22,6 @@ use flaggo_executable_store::{
 };
 use flaggo_expression::{ExecutableCompilation, ExecutableCompiler, ExpressionCompiler};
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
 use std::{future::Future, sync::Arc};
 use tracing::Span;
 
@@ -228,67 +227,62 @@ impl ContractLifecycle {
         .await
     }
 
-    pub async fn catalog(&self, scope: &ResourceScope) -> Result<(CurrentCatalog, String)> {
+    pub async fn objective(&self, scope: &ResourceScope) -> Result<ApplicationObjective> {
+        scope
+            .validate()
+            .map_err(|_| ServiceError::InvalidArgument)?;
+        self.observe("objective.read", "", None, async {
+            let declaration = self.authority.objective(scope).await?;
+            Ok((ApplicationObjective { declaration }, "success"))
+        })
+        .await
+    }
+
+    pub async fn replace_objective(
+        &self,
+        scope: &ResourceScope,
+        objective: ApplicationObjective,
+    ) -> Result<ApplicationObjective> {
+        scope
+            .validate()
+            .map_err(|_| ServiceError::InvalidArgument)?;
+        self.observe("objective.replace", "", None, async {
+            let declaration = objective.declaration.as_deref();
+            if declaration.is_some_and(|text| text.trim().is_empty()) {
+                return Err(ServiceError::InvalidObjective);
+            }
+            self.authority.replace_objective(scope, declaration).await?;
+            Ok((objective, "success"))
+        })
+        .await
+    }
+
+    pub async fn catalog(
+        &self,
+        scope: &ResourceScope,
+        limit: i32,
+        cursor: Option<&str>,
+    ) -> Result<ContractVersionCatalog> {
         scope
             .validate()
             .map_err(|_| ServiceError::InvalidArgument)?;
         self.observe("contract.catalog.read", "", None, async {
-            let mut current = self.authority.list_current_contracts(scope).await?;
-            for accepted in &current {
-                self.require_active(&accepted.contract_digest).await?;
-            }
-            current.sort_by(|left, right| {
-                let a = &left.contract;
-                let b = &right.contract;
-                let key = |contract: &DecisionContract| {
-                    [
-                        contract
-                            .authority
-                            .tenant
-                            .as_deref()
-                            .unwrap_or("")
-                            .encode_utf16()
-                            .collect::<Vec<_>>(),
-                        contract
-                            .authority
-                            .application
-                            .as_deref()
-                            .unwrap_or("")
-                            .encode_utf16()
-                            .collect(),
-                        contract
-                            .authority
-                            .environment
-                            .as_deref()
-                            .unwrap_or("")
-                            .encode_utf16()
-                            .collect(),
-                        contract.name.encode_utf16().collect(),
-                    ]
-                };
-                key(a)
-                    .cmp(&key(b))
-                    .then(left.contract_digest.cmp(&right.contract_digest))
-            });
-            let mut hash = Sha256::new();
-            hash.update(b"flaggo-current-contract-catalog-v2");
-            for component in [&scope.tenant, &scope.application, &scope.environment] {
-                hash.update(component.as_bytes());
-                hash.update([0]);
-            }
-            let mut contracts = Vec::new();
-            for accepted in current {
-                hash.update(accepted.contract_digest.as_bytes());
-                contracts.push(CurrentCatalogEntry {
+            validate_limit(limit)?;
+            let page = self.authority.catalog(scope, limit, cursor).await?;
+            let mut versions = Vec::with_capacity(page.versions.len());
+            for accepted in page.versions {
+                let active = self.require_active(&accepted.contract_digest).await?;
+                versions.push(ContractVersionCatalogEntry {
+                    name: accepted.contract.name,
                     contract_digest: accepted.contract_digest,
-                    contract: accepted.contract,
+                    active_executable_digest: active.executable_digest,
                 });
             }
             Ok((
-                (
-                    CurrentCatalog { contracts },
-                    format!("\"catalog:{:x}\"", hash.finalize()),
-                ),
+                ContractVersionCatalog {
+                    versions,
+                    next_cursor: page.next_cursor,
+                },
                 "success",
             ))
         })

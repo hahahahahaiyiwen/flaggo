@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flaggo_contract::{
-    AnalysisCandidateSubmission, ContractResourceId, DecisionContract,
+    AnalysisCandidateSubmission, ApplicationObjective, ContractResourceId, DecisionContract,
     DecisionExecutableActivationRequest, strict_json,
 };
 use flaggo_contract_application::{ContractLifecycle, ServiceError};
@@ -31,19 +31,10 @@ pub trait AuthorityFixture {
 }
 
 pub fn contract() -> DecisionContract {
-    #[derive(serde::Deserialize)]
-    struct Fixture {
-        request: Request,
-    }
-    #[derive(serde::Deserialize)]
-    struct Request {
-        body: DecisionContract,
-    }
-    let fixture: Fixture = strict_json::deserialize(include_bytes!(
-        "../../../contracts/fixtures/management/decision-contract/01-validate-valid.json"
+    strict_json::deserialize(include_bytes!(
+        "../../../contracts/conformance/authored-decision-v5.json"
     ))
-    .unwrap();
-    fixture.request.body
+    .unwrap()
 }
 
 fn candidate(cycle: &str, value: u32) -> AnalysisCandidateSubmission {
@@ -101,11 +92,10 @@ pub async fn c07_namespace(fixture: &impl AuthorityFixture) {
         );
         assert_eq!(
             second
-                .catalog(&resource.scope)
+                .catalog(&resource.scope, 100, None)
                 .await
                 .unwrap()
-                .0
-                .contracts
+                .versions
                 .len(),
             1
         );
@@ -208,25 +198,84 @@ pub async fn c03_publication(fixture: &impl AuthorityFixture) {
             .unwrap()
             .is_none()
     );
+    let declared = ApplicationObjective {
+        declaration: Some("  Improve completion  ".into()),
+    };
     assert_eq!(
-        first
-            .catalog(&resource.scope)
+        first.objective(&resource.scope).await.unwrap().declaration,
+        None
+    );
+    first
+        .replace_objective(&resource.scope, declared.clone())
+        .await
+        .unwrap();
+    assert_eq!(second.objective(&resource.scope).await.unwrap(), declared);
+    assert_eq!(
+        second
+            .objective(&other_resource.scope)
             .await
             .unwrap()
-            .0
-            .contracts
+            .declaration,
+        None
+    );
+    let catalog = first.catalog(&resource.scope, 100, None).await.unwrap();
+    assert_eq!(catalog.versions.len(), 2);
+    for accepted in [&a, &newer] {
+        assert!(
+            catalog
+                .versions
+                .iter()
+                .any(|entry| entry.name == resource.name
+                    && entry.contract_digest == accepted.contract_digest
+                    && entry.active_executable_digest == accepted.active_executable_digest)
+        );
+    }
+    second
+        .replace_objective(&resource.scope, ApplicationObjective { declaration: None })
+        .await
+        .unwrap();
+    assert_eq!(
+        first.objective(&resource.scope).await.unwrap().declaration,
+        None
+    );
+    assert_eq!(first.get(&resource, None).await.unwrap().unwrap(), a);
+    assert_eq!(
+        second
+            .catalog(&other_resource.scope, 100, None)
+            .await
+            .unwrap()
+            .versions
             .len(),
         1
     );
-    assert_eq!(
-        second
-            .catalog(&other_resource.scope)
-            .await
-            .unwrap()
-            .0
-            .contracts
-            .len(),
-        1
+
+    let mut one = contract.clone();
+    one.name = "another".into();
+    let mut two = one.clone();
+    two.result.default = json!(700).into();
+    let other_name = ContractResourceId::try_from(&one).unwrap();
+    let (left, right) = tokio::join!(
+        first.deploy(&other_name, &one),
+        second.deploy(&other_name, &two),
+    );
+    let mut expected = [left.unwrap().0, right.unwrap().0, a, newer];
+    expected.sort_by(|a, b| (&a.name, &a.contract_digest).cmp(&(&b.name, &b.contract_digest)));
+    let page = first.catalog(&resource.scope, 2, None).await.unwrap();
+    let cursor = page.next_cursor.as_deref().unwrap();
+    let rest = second
+        .catalog(&resource.scope, 2, Some(cursor))
+        .await
+        .unwrap();
+    assert!(rest.next_cursor.is_none());
+    let entries = page.versions.iter().chain(&rest.versions);
+    assert!(
+        entries
+            .map(|v| (&v.name, &v.contract_digest, &v.active_executable_digest))
+            .eq(expected.iter().map(|v| (
+                &v.name,
+                &v.contract_digest,
+                &v.active_executable_digest
+            )))
     );
 }
 
@@ -401,7 +450,16 @@ pub async fn c05_activation(fixture: &impl AuthorityFixture) {
     let redeployed = first.deploy(&resource, &contract).await.unwrap().0;
     assert_eq!(
         redeployed.active_executable_digest, observed.executable_digest,
-        "redeploy must not reset learning"
+        "redeploy must not reset serving state"
     );
     assert_eq!(redeployed.accepted_at, version.accepted_at);
+    assert_eq!(
+        second
+            .catalog(&resource.scope, 1, None)
+            .await
+            .unwrap()
+            .versions[0]
+            .active_executable_digest,
+        observed.executable_digest
+    );
 }

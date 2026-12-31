@@ -31,7 +31,7 @@ fn shared_valid_contract_keeps_its_published_digest() {
         body: Box<serde_json::value::RawValue>,
     }
     let fixture: Fixture = serde_json::from_str(include_str!(
-        "../../../contracts/fixtures/management/decision-contract/01-validate-valid.json"
+        "../../../contracts/fixtures/management-v5/validate-authored.json"
     ))
     .unwrap();
     let model: DecisionContract =
@@ -242,19 +242,4 @@ fn invalid_unicode_keeps_its_distinct_legacy_fault_category() {
         ));
     }
     assert!(strict_json::validate(br#""\ud83d\ude00""#).is_ok());
-}
-
-#[test]
-fn evidence_discriminator_order_is_preserved_without_reordering_input() {
-    use flaggo_contract::EvidenceSource;
-    let valid = br#"{"kind":"log","scope":"s","name":"n","correlation":{}}"#;
-    assert!(strict_json::deserialize::<EvidenceSource>(valid).is_ok());
-    for invalid in [
-        br#"{"scope":"s","name":"n","correlation":{},"kind":"log"}"#.as_slice(),
-        br#"{"scope":"s","name":"n","correlation":{}}"#,
-        br#"{"kind":"unknown","scope":"s","name":"n","correlation":{}}"#,
-        br#"{"kind":"log","scope":"s","name":"n","correlation":{},"extra":1}"#,
-    ] {
-        assert!(strict_json::deserialize::<EvidenceSource>(invalid).is_err());
-    }
 }

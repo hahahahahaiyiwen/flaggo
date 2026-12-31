@@ -1,10 +1,15 @@
 # Contract domain
 
 The `flaggo-contract` Rust crate owns typed contract, schema,
-learning/evidence, authored/executable-rule, Candidate submission/provenance,
+application objective, authored/executable-rule, Candidate submission/provenance,
 activation request, runtime-input and runtime-decision models, strict JSON
 reading and writing, normalized SHA-256 identities and contract/schema/value/runtime-input/
 executable validation. Both Rust HTTP services compose this module.
+
+`DecisionContract` contains authority, name, expression syntax, attributes,
+result and optional authored rules. It rejects `learning`. `ApplicationObjective`
+is a separate owner declaration, never a digest input or analyst interpretation.
+Only `{"declaration":null}` requests a clear.
 
 Runtime decisions preserve contract/executable digests, literal result data and
 strict `rule`/`default` evaluation provenance. Provenance rejects unknown fields,
@@ -20,7 +25,7 @@ nulls, nullable collection entries and concrete executable `when` shapes retain
 the reference distinctions.
 
 Validation preserves issue codes, severities, paths, messages and ordering.
-Schema dictionaries, correlation maps, runtime attributes and literal JSON
+Schema dictionaries, runtime attributes and literal JSON
 objects retain source insertion order without enabling `serde_json`'s global
 ordered-map feature in other services. `JsonValue` owns ordered literal data.
 Literal numbers use a local `JsonNumber` representation that preserves raw JSON
@@ -40,23 +45,16 @@ categories. The latter explicitly converts serialized JSON into finite
 canonicalization input; out-of-range raw numbers fail there as JSON errors.
 Digest and unique-item canonicalization use that same conversion seam.
 
-Missing or late evidence-source discriminators return the distinct
-`ContractError::MissingTypeDiscriminator` native fault. Unknown/invalid
-discriminator values and unsupported reserved metadata remain JSON errors.
-Scoped deserializer tracking preserves first-failure order in nested models,
-without matching error strings, introducing global state, or treating literal
-objects containing a `source` member as polymorphic models. Global token
-validation (including duplicate/Unicode checks) still precedes model decoding.
+Global token validation (including duplicate/Unicode checks) precedes model decoding.
 Invalid model states that fault in .NET (such as a null executable rule or a
 null required-property entry during value validation) return an explicit
 `ContractError::InvalidModel`, not an ordinary validation issue.
 
-Expression checking is supplied by `ContractExpressionValidator`, keeping typed
-predicate/result validation distinct from guardrail syntax validation.
+`ContractExpressionValidator` checks typed predicates and return expressions.
 Without an adapter, validation intentionally matches the .NET validator's
 no-expression-validator overload. This is not full service admission.
-Reference quirks, including final-LF identifier matching, UTF-16 duration digit
-classification and inapplicable string keywords on collection schemas, are
+Reference quirks, including final-LF identifier matching and inapplicable
+string keywords on collection schemas, are
 preserved rather than silently corrected.
 
 Identity normalization removes descriptions only at model metadata locations,
@@ -72,21 +70,7 @@ executable; null rules still fault during executable validation.
 
 Run `cargo test --locked -p flaggo-contract` and
 `cargo clippy --locked -p flaggo-contract --all-targets -- -D warnings`.
-The differential harness in `tools\core-parity` also calls this real crate
-against the pinned historical .NET models and digest functions through an
-explicit external checkout; see [core parity](../../tools/core-parity/README.md).
-
-The differential harness gates raw-number parsing/serialization, typed numeric
-bounds, defaults, literal returns, input validation, unique-item conversion and
-polymorphic discriminator/metadata failures, including native exception
-families and failure ordering. These close the previously recorded library
-number/discriminator gaps. Side-by-side Rust service tests now verify HTTP
-status/envelope mapping against actual .NET hosts and exported OTLP behavior;
-see the Contract and Decision Service READMEs for opt-in live gates and limits.
-The owned `flaggo-decision`
-runtime now validates admission inputs before resolving active executables.
-`flaggo-contract-store` now supplies SQLite contract-version persistence and its
-runtime reader. `flaggo-executable-store` supplies executable-v5 persistence,
-v4 migration and lifecycle operations. Rust services are the default after
-the HTTP/OTel and unchanged-client full-loop gates passed. No .NET sources,
-runtime fallback or persisted-state reset are retained.
+The shared [v5 vectors](../../contracts/conformance/management-digests-v5.json)
+exercise identity normalization with the expression compiler in
+`flaggo-core-conformance`. The [historical .NET comparison](../../tools/core-parity/README.md)
+does not define the v5 model.

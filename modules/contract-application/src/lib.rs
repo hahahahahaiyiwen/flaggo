@@ -13,12 +13,12 @@ use axum::{
     body::Body,
     extract::{Extension, Path, RawQuery, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse as _, Response},
+    response::Response,
     routing::{get, post},
 };
 use error::Result;
 use flaggo_contract::{
-    AnalysisCandidateSubmission, ContractResourceId, DecisionContract,
+    AnalysisCandidateSubmission, ApplicationObjective, ContractResourceId, DecisionContract,
     DecisionExecutableActivationRequest, ResourceScope,
 };
 use flaggo_service_hosting::{
@@ -30,15 +30,17 @@ use serde_json::{Value, json};
 
 pub const SERVICE_NAME: &str = "flaggo-contract-service";
 pub const INSTRUMENTATION_SCOPE: &str = "flaggo.contract-service";
-const BASE: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}";
-const VALIDATE: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/validate";
-const VERSIONS: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions";
-const VERSION: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}";
-const CANDIDATES: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/candidates";
-const EXECUTABLES: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables";
-const HISTORY: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables/history";
-const ACTIVATE: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables/{executableDigest}/activate";
-const CATALOG: &str = "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contract-catalog/current";
+const BASE: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}";
+const VALIDATE: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/validate";
+const VERSIONS: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions";
+const VERSION: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}";
+const CANDIDATES: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/candidates";
+const EXECUTABLES: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables";
+const HISTORY: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables/history";
+const ACTIVATE: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables/{executableDigest}/activate";
+const CATALOG: &str = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contract-catalog";
+const OBJECTIVE: &str =
+    "/v5/tenants/{tenant}/applications/{application}/environments/{environment}/objective";
 const ROUTES: &[&str] = &[
     BASE,
     VALIDATE,
@@ -49,6 +51,7 @@ const ROUTES: &[&str] = &[
     HISTORY,
     ACTIVATE,
     CATALOG,
+    OBJECTIVE,
     "/health/live",
     "/health/ready",
 ];
@@ -69,6 +72,7 @@ pub fn router(
                 .route(HISTORY, get(history))
                 .route(ACTIVATE, post(activate))
                 .route(CATALOG, get(catalog))
+                .route(OBJECTIVE, get(objective).put(replace_objective))
                 .route("/health/live", get(live))
                 .route("/health/ready", get(ready))
                 .with_state(lifecycle),
@@ -124,7 +128,7 @@ async fn deploy(
         )?;
         if created {
             let location = format!(
-                "/v4/tenants/{}/applications/{}/environments/{}/decision-contracts/{}/versions/{}",
+                "/v5/tenants/{}/applications/{}/environments/{}/decision-contracts/{}/versions/{}",
                 resource.scope.tenant,
                 resource.scope.application,
                 resource.scope.environment,
@@ -208,30 +212,49 @@ async fn catalog(
     State(state): State<ContractLifecycle>,
     Extension(context): Extension<RequestContext>,
     Path(scope): Path<ResourceScope>,
-    headers: HeaderMap,
+    RawQuery(query): RawQuery,
 ) -> Response {
     let result = async {
-        let (catalog, etag) = state
+        let (limit, cursor) = pagination(query.as_deref())?;
+        let page = state
             .correlated(&context.correlation_id)
-            .catalog(&scope)
+            .catalog(&scope, limit, cursor.as_deref())
             .await?;
-        let matched = headers
-            .get_all(header::IF_NONE_MATCH)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .map(str::trim)
-            .any(|value| value == "*" || value == etag);
-        let mut response = if matched {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            response(StatusCode::OK, &catalog)?
-        };
-        response.headers_mut().insert(
-            header::ETAG,
-            HeaderValue::from_str(&etag).expect("ASCII digest etag"),
-        );
-        Ok(response)
+        response(StatusCode::OK, &page)
+    }
+    .await;
+    finish(result, &context)
+}
+
+async fn objective(
+    State(state): State<ContractLifecycle>,
+    Extension(context): Extension<RequestContext>,
+    Path(scope): Path<ResourceScope>,
+) -> Response {
+    let result = state
+        .correlated(&context.correlation_id)
+        .objective(&scope)
+        .await;
+    finish(
+        result.and_then(|value| response(StatusCode::OK, &value)),
+        &context,
+    )
+}
+
+async fn replace_objective(
+    State(state): State<ContractLifecycle>,
+    Extension(context): Extension<RequestContext>,
+    Path(scope): Path<ResourceScope>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let result = async {
+        let objective: ApplicationObjective = read_json(&headers, body).await?;
+        let committed = state
+            .correlated(&context.correlation_id)
+            .replace_objective(&scope, objective)
+            .await?;
+        response(StatusCode::OK, &committed)
     }
     .await;
     finish(result, &context)

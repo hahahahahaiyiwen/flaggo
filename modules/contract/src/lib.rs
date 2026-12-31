@@ -16,8 +16,6 @@ pub enum ContractError {
     Json(#[from] serde_json::Error),
     #[error("JSON contains invalid Unicode: {0}")]
     InvalidUnicode(#[source] serde_json::Error),
-    #[error("Evidence source requires a leading 'kind' type discriminator.")]
-    MissingTypeDiscriminator,
     #[error("JSON serialization failed: {0}")]
     Serialization(#[source] serde_json::Error),
     #[error("{0}")]

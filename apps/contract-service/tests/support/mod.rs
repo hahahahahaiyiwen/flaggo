@@ -15,10 +15,9 @@ pub use process::assert_legacy_configuration_rejected;
 
 pub fn contract() -> Value {
     serde_json::from_slice::<Value>(include_bytes!(
-        "../../../../contracts/fixtures/management/decision-contract/01-validate-valid.json"
+        "../../../../contracts/conformance/authored-decision-v5.json"
     ))
-    .unwrap()["request"]["body"]
-        .clone()
+    .unwrap()
 }
 
 pub fn submission(cycle: &str, expression: &str, result: i32) -> Value {

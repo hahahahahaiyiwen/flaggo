@@ -38,10 +38,7 @@ pub async fn prepare_candidate(
             .unwrap()
             .parse::<DateTime<Utc>>()
             .unwrap(),
-        evaluation_interval: version["contract"]["learning"]["policy"]["evaluate"]["interval"]
-            .as_str()
-            .unwrap()
-            .into(),
+        evaluation_interval: "PT1H".into(),
         evidence_sources: Vec::new(),
         contract: version["contract"].clone(),
     };

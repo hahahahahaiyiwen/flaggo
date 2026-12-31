@@ -6,6 +6,10 @@ uses schema **v4**; the separate executable component uses **v6**.
 `open` creates a connection pool, not a schema. Explicit `initialize` enables WAL,
 checks the component version and creates missing contract tables without
 resetting existing data or other components.
+The independent `application_objectives` table stores one verbatim declaration
+per `(tenant, application, environment)`. Clearing deletes just that row.
+Initialization creates the table without rewriting version records. Old
+documents containing `learning` are not valid v5 decisions and are not converted.
 
 The default `sqlite` feature enables the local adapter. Disable default features
 to consume accepted-version DTOs, persisted-artifact validation, errors and timestamp/cursor contracts without
@@ -42,12 +46,17 @@ change existing digest/error semantics.
 History uses descending acceptance-time/digest ordering, page sizes 1 through
 200 and reference-compatible base64 cursors. Storage/cursors use UTC timestamps
 with seven fractional digits and `+00:00`; exact parsing also accepts the
-reference's seven-digit `Z` form. Catalog ordering is SQLite ordering.
+reference's seven-digit `Z` form.
 Public `cursor::encode`/`decode` are available without SQLite and reused for
 version and executable history. Tokens carry timestamp and digest only: they
 are not scope-bound or authorization credentials. Scope isolation relies on
 authorized resource/exact-contract lookup and scoped queries, not token
-rejection. This extraction does not change cursor encoding or acceptance.
+rejection.
+
+The application catalog instead traverses every accepted version in ascending
+`(name, contractDigest)` order, regardless of current selection. Its cursor
+encodes the last scoped resource key and digest and rejects another scope.
+This is a live listing; restart from page one to pick up intervening changes.
 
 ```powershell
 cargo test --locked -p flaggo-contract-store

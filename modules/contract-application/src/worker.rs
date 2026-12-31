@@ -164,15 +164,6 @@ impl ActivationWorker {
         else {
             return Ok((Action::Reject, Some("not_found")));
         };
-        if accepted
-            .contract
-            .learning
-            .as_ref()
-            .map(|learning| learning.policy.mode.as_str())
-            != Some("auto-activation")
-        {
-            return Ok((Action::Reject, Some("validation")));
-        }
         let Some(candidate) = self
             .lifecycle
             .authority

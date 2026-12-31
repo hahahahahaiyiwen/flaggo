@@ -11,6 +11,8 @@ pub enum ServiceError {
     InvalidQuery,
     #[error("The request path or query parameters are invalid.")]
     InvalidArgument,
+    #[error("The objective declaration must be nonblank text or null.")]
+    InvalidObjective,
     #[error("The route scope and name must equal the DecisionContract authority and name.")]
     ResourceMismatch,
     #[error("The decision contract failed semantic validation.")]
@@ -48,6 +50,7 @@ impl ServiceError {
                 HttpJsonError::Invalid(_) | HttpJsonError::Native(ContractError::Serialization(_)),
             )
             | Self::InvalidQuery
+            | Self::InvalidObjective
             | Self::InvalidArgument
             | Self::ResourceMismatch
             | Self::InvalidContract
@@ -99,7 +102,7 @@ impl ServiceError {
         use ContractStoreError as C;
         use ExecutableStoreError as E;
         let (status, kind, title, detail) = match self {
-            Self::InvalidQuery => (
+            Self::InvalidQuery | Self::InvalidObjective => (
                 StatusCode::BAD_REQUEST,
                 "invalid-request",
                 "Invalid request",

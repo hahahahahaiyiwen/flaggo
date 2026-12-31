@@ -5,32 +5,30 @@
 This document defines the two core primitives in the target Flaggo model:
 `DecisionContract` and `DecisionExecutable`.
 
-The Management API v3 schema projects the decision name as a versioned
-`DecisionContract` resource and each `contractDigest` as one immutable accepted
-version. It exposes dry-run validation, create-or-update by name, current
-version lookup, and paginated version history. Runtime APIs that still use
-definition IDs, server revisions, state generations, or other identities
-describe current wire behavior until their issue-scoped migrations replace
-them.
+[Management v5](../../../contracts/openapi/flaggo-management-v5.yaml) exposes
+each scoped decision name as a versioned resource. Its application catalog
+lists every accepted digest and serving executable, not just the current
+version. Runtime v4 continues to evaluate an exact version.
 
 Lifecycle behavior belongs in [Decision contract lifecycle](LIFECYCLE.md).
 
 ## Purpose
 
 A `DecisionContract` is one atomic contract-as-code unit for a named decision.
-It owns the runtime interface and may include authored behavior and
-evidence-based generation declarations. All user-authored semantic content is
-covered by one `contractDigest`.
+It owns the runtime interface and optional authored behavior. Deployment
+binds the definition to an application scope before computing `contractDigest`.
 
 A `DecisionExecutable` is an immutable runtime artifact generated under one
 exact contract:
 
 ```text
 DecisionContract {
+  authority,
+  name,
+  expression_syntax,
   attributes,
   result,
-  authoredExecutable?,
-  learning?
+  authoredExecutable?
 }
   -> Executable Generation
   -> DecisionExecutable
@@ -136,58 +134,10 @@ authoredExecutable:
         expression: attributes.current_level >= 10
       return:
         expression: 1000.0 - double(attributes.current_level) * 25.0
-
-learning:
-  policy:
-    mode: auto-activation
-    evaluate:
-      interval: PT15M
-
-  evidence:
-    - name: placement_time
-      description: Placement latency observed after a runtime decision.
-      attribute: placement_time_mean_ms_5s
-      correlateBy:
-        - session_id
-      source:
-        kind: metric
-        scope: tetris.engine
-        name: tetris.placement_time
-        metricKind: histogram
-        unit: ms
-        correlation:
-          session_id:
-            location: signal
-            attribute: tetris.session.id
-
-    - name: recovery_failure
-      description: Recovery failures observed after a runtime decision.
-      attribute: recovery_failures_5s
-      correlateBy:
-        - session_id
-      source:
-        kind: metric
-        scope: tetris.engine
-        name: tetris.recovery_failure
-        metricKind: sum
-        unit: "{failure}"
-        correlation:
-          session_id:
-            location: signal
-            attribute: tetris.session.id
-
-  objective:
-    primary:
-      evidence: placement_time
-      direction: minimize
-
-    guardrails:
-      - name: no-recovery-failures
-        expression: sum(evidence.recovery_failure) <= 0
 ```
 
-This is a conceptual shape, not the final wire schema. Both
-`authoredExecutable` and `learning` are optional.
+This example shows the authored definition before authority binding.
+`authoredExecutable` is optional. `learning` is rejected.
 
 The contract does not contain an active executable, runtime attribute values,
 collected evidence, activation state, or lifecycle history.
@@ -341,12 +291,11 @@ be represented by these existing owners.
 
 `authoredExecutable` is an optional, user-authored source representation for
 the initial executable. Its inclusion in `DecisionContract` binds the exact
-bootstrap behavior to the same `contractDigest` as the runtime interface and
-optional learning declaration.
+bootstrap behavior to the same `contractDigest` as the runtime interface.
 
 Top-level `expression_syntax` identifies the expression language for the whole
-contract. It applies consistently to authored `when.expression`,
-`return.expression`, and learning guardrails. The initial syntax is a
+contract. It applies consistently to authored `when.expression` and
+`return.expression`. The initial syntax is a
 versioned Flaggo profile of the Common Expression Language:
 
 ```text
@@ -411,108 +360,18 @@ Missing-attribute handling is Flaggo rule eligibility behavior, not CEL null or
 unknown propagation. The initial profile does not allow expressions to branch
 on attribute absence.
 
-### Learning
+### Application analysis
 
-`learning` is an optional declaration that enables evidence-based executable
-generation for this contract digest. When it is absent, Flaggo performs no
-evidence-based generation for the contract.
+The application emits telemetry independently of decision definitions.
+[Analysis](../architecture/APPLICATION_ANALYSIS.md) discovers relevant
+signals and correlations across the application. A decision receipt alone
+does not prove the application acted on the result.
 
-When present:
-
-- `policy.mode` defines how evidence-generated candidates enter activation;
-- `policy.evaluate.interval` defines the minimum interval between asynchronous
-  analysis attempts;
-- `evidence` declares one or more logical observed values;
-- each evidence declaration maps one observed value to one contract attribute;
-- `correlateBy` names additional contract attributes used for correlation;
-- `source` selects exactly one application-owned OpenTelemetry metric, log,
-  span, or span event and maps every `correlateBy` name to an exact OTel
-  attribute location and key;
-- `objective.primary` identifies the evidence value and optimization
-  direction; and
-- optional guardrails are expressions over collected evidence.
-
-The contract does not name an observability backend table or database field.
-Applications emit normal OpenTelemetry telemetry. Metric sources match exact
-instrumentation scope, metric name, metric kind, and unit. Log and span sources
-match exact instrumentation scope and signal name. Span-event sources also
-match the exact parent span name. Source matching is case-sensitive.
-
-One evidence declaration represents one logical observed value. If one
-OpenTelemetry activity supplies multiple observed values, the contract
-declares multiple evidence entries with distinct source selectors.
-
-Returning a `RuntimeDecision` does not prove that the application used it.
-After a successful response, the SDK emits the built-in
-`flaggo.decision.received` observation through OpenTelemetry. That observation
-carries the decision ID, contract and executable digests, result, evaluation
-facts, and configured correlation attributes. It records receipt, not proof of
-application.
-
-Selected application telemetry may correlate through both:
-
-1. the Flaggo decision ID, when the application includes it; and
-2. every contract attribute listed by `correlateBy`, which associates and
-   validates the surrounding application activity.
-
-Evidence source and correlation semantics are decision data, not authentication
-or authorization.
-
-The initial policy supports one mode:
-
-```yaml
-policy:
-  mode: auto-activation
-  evaluate:
-    interval: PT15M
-```
-
-`auto-activation` instructs a separate Contract Service activator to attempt
-atomic activation after Async Analysis persists a valid inactive Candidate for
-the current contract. Candidate persistence does not activate it. The policy
-does not bypass candidate validation, contract conformance, current-contract
-checks, or activation conflict handling. It also does not make runtime search
-for the latest generated executable. If validation or activation fails, the
-existing active executable remains unchanged.
-
-`evaluate.interval` is an ISO 8601 duration and represents a minimum delay, not
-an execution-time guarantee. The first analysis attempt becomes eligible one
-interval after the contract becomes accepted and ready. Only one analysis
-cycle may claim the contract-name workspace at a time, and that cycle binds one
-exact current digest. The next interval starts after the previous cycle
-reaches a terminal outcome, whether it persists an inactive Candidate,
-produces no candidate, or fails. Recoverable attempts resume that cycle without
-advancing the interval.
-
-Analysis method selection is not part of the initial contract shape. Flaggo
-selects the method automatically and records its exact name, version,
-configuration, and evidence references in generation provenance. The generated
-behavior is identified by the resulting `executableDigest`. An explicit method
-contract may be added in a future contract syntax.
-
-The contract does not prescribe aggregation windows, analysis populations, or
-primary-objective aggregation. The learning service chooses those details and
-records them in generation provenance.
-
-Guardrails use the same expression model as other contract expressions, with
-an evidence environment supplied by the learning service. For example:
-
-```text
-sum(evidence.recovery_failure) <= 0
-```
-
-The exact evidence collection functions available to guardrail expressions
-belong to the versioned expression profile.
-
-The presence of `learning` requires policy, evidence, and an objective. A
-contract may contain:
-
-| Authored executable | Learning | Meaning |
-| --- | --- | --- |
-| Present | Absent | Authored executable generation only. |
-| Present | Present | Authored bootstrap followed by optional evidence-based replacements. |
-| Absent | Present | The default executable serves runtime decisions while evidence-based generation learns a replacement. |
-| Absent | Absent | The default executable serves all runtime decisions. |
+Contract Service stores the owner's optional declaration by tenant,
+application and environment. Analysis keeps its working interpretation,
+measures and guardrails in its workspace. It infers an objective on successful
+absence, not on a failed read. Changing intent does not redeploy decisions.
+Any proposed executable must still target one exact accepted version.
 
 ### Identity Model
 
@@ -526,29 +385,27 @@ The contract digest identifies one exact named contract:
 
 ```text
 contractDigest = digest(canonical({
+  authority,
   name,
   expression_syntax,
   attributes,
   result,
-  authoredExecutable?,
-  learning?
+  authoredExecutable?
 }))
 ```
 
-The digest commits to all user-authored semantic content. Changing the decision
+The digest commits to the bound authority and decision content. Changing the decision
 name, expression syntax, attribute or result schema, default, rule name,
-`when` condition or expression, returned behavior, evidence declaration,
-objective, guardrail, or learning policy produces a new digest.
+`when` condition or expression, or returned behavior produces a new digest.
 
 Descriptions are non-semantic and do not affect the digest, including
 `description` annotations nested inside JSON Schemas. Formatting, comments,
-attribute/evidence list order, and deployment metadata also do not change the
+attribute list order, and deployment metadata also do not change the
 digest. Canonicalization applies these collection rules:
 
-- attribute, evidence, and guardrail declarations are unordered and sort by
-  unique `name`;
-- `correlateBy` and JSON Schema `required` are unordered sets and sort
-  lexically, including `required` in nested value schemas;
+- attribute declarations sort by unique `name`;
+- JSON Schema `required` arrays sort by UTF-16 code units, including in
+  nested value schemas;
 - authored and generated executable rules preserve authored order because the
   first matching rule wins; and
 - arrays used as literal values, defaults, or schema-valid application data
@@ -559,7 +416,7 @@ position is the single source of precedence.
 
 Expression canonicalization must use the accepted CEL profile and canonical
 expression text rather than raw author formatting. Its checked protobuf is
-validated derived storage data, not an additional identity input. The v3
+validated derived storage data, not an additional identity input. The v5
 digest profile fixes the internal attribute semantics, including `_random`;
 changing those semantics requires a versioned identity profile.
 
@@ -707,8 +564,8 @@ activation events, but they do not replace these semantic identities.
 ## Primitive invariants
 
 1. `decisionName` identifies the user-owned logical decision.
-2. `contractDigest` identifies one exact atomic decision contract, including
-   optional authored and learning declarations.
+2. `contractDigest` identifies one exact scoped decision contract, including
+   optional authored rules.
 3. `executableDigest` identifies one immutable executable bound to one exact
    contract digest.
 4. A decision contract never contains active runtime authority.

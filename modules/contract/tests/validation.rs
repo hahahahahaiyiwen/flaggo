@@ -11,19 +11,10 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 
 fn fixture() -> DecisionContract {
-    #[derive(serde::Deserialize)]
-    struct Fixture {
-        request: Request,
-    }
-    #[derive(serde::Deserialize)]
-    struct Request {
-        body: Box<serde_json::value::RawValue>,
-    }
-    let fixture: Fixture = serde_json::from_str(include_str!(
-        "../../../contracts/fixtures/management/decision-contract/01-validate-valid.json"
+    strict_json::deserialize(include_bytes!(
+        "../../../contracts/conformance/authored-decision-v5.json"
     ))
-    .unwrap();
-    strict_json::deserialize(fixture.request.body.get().as_bytes()).unwrap()
+    .unwrap()
 }
 
 fn schema(value: Value) -> ValueSchema {
@@ -37,7 +28,7 @@ fn shared_fixture_validates_with_its_exact_published_identity() {
     assert!(result.issues.is_empty());
     assert_eq!(
         result.contract_digest.as_deref(),
-        Some("sha256:7394e6ec3d9eee8d559c4e5b44b15fb5ab7827e5307d5877f369ba0c9ded8098")
+        Some("sha256:d77bb21738f73840a5e45635468a361287b2b1b0abe4d975f311de23192131cf")
     );
 }
 
@@ -177,20 +168,7 @@ fn runtime_input_requires_random_but_does_not_require_every_declared_attribute()
 }
 
 #[test]
-fn duration_digit_and_final_newline_behavior_matches_utf16_reference_regex() {
-    for (interval, valid) in [
-        ("P1D\n", true),
-        ("P1D\r\n", false),
-        ("P\u{661}Y1M", true),
-        ("P\u{661}D", false),
-        ("P\u{1d7d9}Y1M", false),
-        ("P1YT", false),
-    ] {
-        let mut contract = fixture();
-        contract.learning.as_mut().unwrap().policy.evaluate.interval = interval.into();
-        let result = validation::validate_contract(&contract, None).unwrap();
-        assert_eq!(result.status == "valid", valid, "{interval:?}");
-    }
+fn decision_name_final_newline_behavior() {
     assert!(validation::is_decision_name("accepted\n"));
     assert!(!validation::is_decision_name("rejected\r\n"));
 }
@@ -225,19 +203,10 @@ impl ContractExpressionValidator for Validator {
             error: rejected.then(|| "test rejection".into()),
         }
     }
-    fn validate_syntax(&self, _: &str) -> ExpressionValidation {
-        self.calls.borrow_mut().push("syntax".into());
-        ExpressionValidation {
-            is_valid: true,
-            canonical_expression: None,
-            referenced_attributes: HashSet::new(),
-            error: None,
-        }
-    }
 }
 
 #[test]
-fn expression_port_keeps_predicate_result_and_guardrail_validation_separate() {
+fn expression_port_validates_predicates_and_results_before_canonicalization() {
     let validator = Validator::default();
     let result = validation::validate_contract(&fixture(), Some(&validator)).unwrap();
     assert_eq!(result.status, "valid");
@@ -247,8 +216,6 @@ fn expression_port_keeps_predicate_result_and_guardrail_validation_separate() {
             "Predicate",
             "Predicate",
             "Result",
-            "syntax",
-            "canonicalize",
             "canonicalize",
             "canonicalize",
             "canonicalize",

@@ -25,14 +25,16 @@ contracts/
 The fixture manifest indexes the current conformance scenarios. SDK and service
 implementations use these artifacts as the shared wire authority.
 
-## Staged management v5 (not served yet)
+## Management v5 integration
 
 The [target OpenAPI](openapi/flaggo-management-v5.yaml),
 [management models](schemas/management-models-v5.schema.json) and
 [golden exchanges](fixtures/management-v5/) specify the management part of
 [application-level analysis](../docs/design/architecture/APPLICATION_ANALYSIS.md).
-They are offline conformance and generation inputs, **not** a second server
-implementation. The shipped management and runtime contracts below remain v4.
+Contract Service implements decision deployment, owner intent and version
+discovery on v5 only. Candidate lifecycle (#115), the SDK and worker clients
+still need their coordinated cutover. This is not yet a complete release:
+the v4 clients cannot use this service. Runtime stays on v4.
 
 All paths here are relative to
 `/v5/tenants/{tenant}/applications/{application}/environments/{environment}`.
@@ -134,22 +136,20 @@ One digest therefore resolves to exactly one authority and one immutable
 DecisionContract. Declared authority is resource identity, never a credential;
 an independently injected policy authenticates and authorizes access to it.
 
-The current management contract is
-[`flaggo-management-v4.yaml`](openapi/flaggo-management-v4.yaml). A decision
+The management target is
+[`flaggo-management-v5.yaml`](openapi/flaggo-management-v5.yaml). A decision
 name within an explicit tenant/application/environment identifies a versioned
 `DecisionContract` resource, while
 `contractDigest` identifies one immutable accepted version. The API exposes
 dry-run validation, idempotent create-or-update by name, current-version lookup,
-cursor-paginated historical-version lookup, and a scope-bound current
-contract catalog for Evidence Materializer. The scope-bound catalog ETag is change
-detection metadata only; it is not persisted in evidence identity, provenance,
-or checkpoints. A newly created version is returned only after its generated
-default executable is active. The API has no bundle, numeric server revision,
+cursor-paginated historical-version lookup, and a scope-bound catalog of all
+accepted versions. A newly created version is returned only after bootstrap
+activation. The API has no bundle, numeric server revision,
 compatibility classification, or manual bundle-approval resource.
 Unauthenticated liveness and readiness probes use the shared health models from
 `runtime-models-v4.schema.json`.
 
-[`management-models-v4.schema.json`](schemas/management-models-v4.schema.json)
+[`management-models-v5.schema.json`](schemas/management-models-v5.schema.json)
 contains the strict `DecisionContract`, `DecisionExecutable`, validation-result,
 immutable-version, and version-list shapes. Description-only changes remain
 non-semantic and resolve to the existing digest instead of creating a new
@@ -191,7 +191,8 @@ defines the strict logical projection of Flaggo-owned OpenTelemetry log events.
 It currently covers the built-in `flaggo.decision.received` observation. The
 schema validates its event name, attributes, evaluation provenance, identities,
 and result representation without duplicating the surrounding OTLP envelope.
-The current materializer selects ordinary telemetry through the contract catalog.
+The pre-cutover materializer still expects the removed v4 current catalog;
+the v5 version catalog is not a telemetry routing interface.
 
 The source for the immutable OpenTelemetry Schema File is
 [`flaggo-telemetry-schema-1.0.0.yaml`](otel/flaggo-telemetry-schema-1.0.0.yaml).

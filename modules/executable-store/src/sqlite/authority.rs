@@ -188,11 +188,28 @@ impl ContractAuthority for SqliteContractAuthority {
         Ok(self.contracts.get_current(resource, None).await?)
     }
 
-    async fn list_current_contracts(
+    async fn objective(&self, scope: &ResourceScope) -> AuthorityResult<Option<String>> {
+        Ok(self.contracts.objective(scope, None).await?)
+    }
+
+    async fn replace_objective(
         &self,
         scope: &ResourceScope,
-    ) -> AuthorityResult<Vec<AcceptedContractVersion>> {
-        Ok(self.contracts.list_all_current(scope, None).await?)
+        declaration: Option<&str>,
+    ) -> AuthorityResult<()> {
+        Ok(self
+            .contracts
+            .replace_objective(scope, declaration, None)
+            .await?)
+    }
+
+    async fn catalog(
+        &self,
+        scope: &ResourceScope,
+        limit: i32,
+        cursor: Option<&str>,
+    ) -> AuthorityResult<ContractVersionPage> {
+        Ok(self.contracts.catalog(scope, limit, cursor, None).await?)
     }
 
     async fn list_contract_versions(

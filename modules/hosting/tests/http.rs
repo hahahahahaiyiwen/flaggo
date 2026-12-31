@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
     routing::post,
 };
-use flaggo_contract::{ContractError, EvidenceSource, RuntimeInput, strict_json};
+use flaggo_contract::{ContractError, RuntimeInput, strict_json};
 use flaggo_service_hosting::{CORRELATION_HEADER, HttpJsonError, read_json, with_http_contract};
 use serde_json::Value;
 use tower::ServiceExt as _;
@@ -87,16 +87,6 @@ async fn only_json_faults_become_invalid_body_problems() {
     assert!(matches!(
         read_json::<Value>(&headers("application/json"), Body::from(r#""\ud800""#)).await,
         Err(HttpJsonError::Native(ContractError::InvalidUnicode(_)))
-    ));
-    assert!(matches!(
-        read_json::<EvidenceSource>(
-            &headers("application/json"),
-            Body::from(r#"{"stream":"x"}"#)
-        )
-        .await,
-        Err(HttpJsonError::Native(
-            ContractError::MissingTypeDiscriminator
-        ))
     ));
 }
 

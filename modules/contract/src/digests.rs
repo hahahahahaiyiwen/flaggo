@@ -39,32 +39,8 @@ pub fn contract_digest(
             canonicalize_return(&mut rule.result, canonicalizer)?;
         }
     }
-    if let Some(learning) = &mut contract.learning {
-        for evidence in &mut learning.evidence {
-            let evidence = evidence.as_mut().ok_or_else(|| invalid("null evidence"))?;
-            evidence.description = None;
-            evidence
-                .correlate_by
-                .sort_by(|a, b| ordinal(a.as_deref(), b.as_deref()));
-        }
-        if let Some(guardrails) = &mut learning.objective.guardrails {
-            for guardrail in guardrails {
-                let guardrail = guardrail
-                    .as_mut()
-                    .ok_or_else(|| invalid("null guardrail"))?;
-                guardrail.description = None;
-                canonicalize(&mut guardrail.expression, canonicalizer)?;
-            }
-        }
-    }
     let mut value = crate::strict_json::to_value(&contract)?;
     sort_named(&mut value["attributes"])?;
-    if let Some(learning) = value.get_mut("learning") {
-        sort_named(&mut learning["evidence"])?;
-        if let Some(guardrails) = learning["objective"].get_mut("guardrails") {
-            sort_named(guardrails)?;
-        }
-    }
     digest(&value)
 }
 
@@ -94,18 +70,6 @@ pub fn canonicalize_expressions(
                 canonicalize(expression, Some(canonicalizer))?;
             }
             canonicalize_return(&mut rule.result, Some(canonicalizer))?;
-        }
-    }
-    if let Some(guardrails) = contract
-        .learning
-        .as_mut()
-        .and_then(|learning| learning.objective.guardrails.as_mut())
-    {
-        for guardrail in guardrails {
-            let guardrail = guardrail
-                .as_mut()
-                .ok_or_else(|| invalid("null guardrail"))?;
-            canonicalize(&mut guardrail.expression, Some(canonicalizer))?;
         }
     }
     Ok(contract)

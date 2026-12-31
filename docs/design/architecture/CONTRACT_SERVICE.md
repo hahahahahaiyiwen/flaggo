@@ -12,7 +12,8 @@ identities, canonicalization rules, and semantic invariants belong to
 [Decision contracts and executables](../contracts/CONTRACTS.md). Lifecycle
 transitions belong to
 [Decision contract lifecycle](../contracts/LIFECYCLE.md), and the Management
-API v4 OpenAPI document is the wire-level authority.
+API v5 OpenAPI document is the wire-level authority for decisions, intent and
+discovery. Candidate lifecycle below describes the implementation before #115.
 
 The Contract Service app boundary and its relationship to every other app are
 canonical in
@@ -25,7 +26,7 @@ contract author
   -> source-controlled DecisionContract definition
   -> deployment authority binding
   -> management client or CI
-  -> Management API v4
+  -> Management API v5
   -> Contract Service
        -> Contract Store
        -> executable generator
@@ -132,17 +133,27 @@ exact-version read establishes the durable outcome.
 
 ## Management API boundary
 
-The Contract Service exposes:
+Within `/v5/tenants/{tenant}/applications/{application}/environments/{environment}`:
 
 ```http
-POST /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/validate
-PUT  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}
-
-GET  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}
-GET  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions
-GET  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}
-GET  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contract-catalog/current
+POST /decision-contracts/{contractName}/validate
+PUT  /decision-contracts/{contractName}
+GET  /decision-contracts/{contractName}
+GET  /decision-contracts/{contractName}/versions
+GET  /decision-contracts/{contractName}/versions/{contractDigest}
+GET  /decision-contract-catalog
+GET  /objective
+PUT  /objective
 ```
+
+### Application intent
+
+An authorized owner replaces the verbatim declaration or clears it with
+explicit null. Omitted, blank or analyst-owned fields are invalid. Authorized
+readers receive `{"declaration":null}` only on successful absence. Denial or
+storage failure cannot trigger inference. [Analysis](APPLICATION_ANALYSIS.md)
+keeps the interpretation in its workspace and gives declared intent precedence.
+These operations never publish decisions or modify serving state.
 
 ### Dry-run validation
 
@@ -183,10 +194,8 @@ read AuthorityScope from the complete contract
   -> return ready DecisionContractVersion
 ```
 
-The first accepted version also establishes
-`ContractResource[contractName] = declared AuthorityScope`. A later deployment
-of the same name with another declared authority fails with
-`contract-name-authority-conflict`.
+Each scope owns its names independently. A route and body scope mismatch
+returns `409`; another scope can deploy the same name on its own route.
 
 A newly created semantic version returns `201` and the exact-version
 `Location`. Repeating an already accepted semantic version returns `200` and
@@ -210,9 +219,11 @@ Neither `ManagementCurrent` nor version-list ordering grants runtime
 authority. The Decision Service accepts an exact digest and reads
 `RuntimeActivation` instead.
 
-The scope-bound current-contract catalog returns every complete current
-deployed contract in the authorized scope for Evidence Materializer route compilation. Its ETag is
-opaque conditional-fetch state, not contract or evidence identity.
+The catalog returns `(name, contractDigest, activeExecutableDigest)` for
+every accepted version in scope, ordered by name then digest ascending.
+Its cursor is scope-bound; the listing is live, not a snapshot. R1 remains
+discoverable after R2 becomes current. Visibility does not imply traffic,
+permission to propose changes or authority to activate them.
 
 ## Contract Service responsibilities
 
@@ -290,11 +301,10 @@ existing provenance JSON. Legacy snapshot fields in that JSON remain historical
 truth only, not required inputs for new admissions or retries. Other unsupported
 schema versions are rejected rather than implicitly upgraded.
 
-The initial policy is `mode: auto-activation`. An internal hosted worker runs
+An internal hosted worker runs
 one bounded scan during service startup, then waits
 `FLAGGO_CONTRACT_ACTIVATION_POLL_INTERVAL_MS` between scans. The positive
-default is 5000 ms and is independent of
-`learning.policy.evaluate.interval`.
+default is 5000 ms. No activation policy is declared on a decision.
 
 Discovery includes only executables with durable Async Analysis admission
 provenance. For each contract, the current digest is preferred and the newest
@@ -387,4 +397,4 @@ executable from another contract digest.
 - [Evidence and learning](EVIDENCE.md)
 - [Decision contracts and executables](../contracts/CONTRACTS.md)
 - [Decision contract lifecycle](../contracts/LIFECYCLE.md)
-- [Management API v4](../../../contracts/openapi/flaggo-management-v4.yaml)
+- [Management API v5](../../../contracts/openapi/flaggo-management-v5.yaml)
