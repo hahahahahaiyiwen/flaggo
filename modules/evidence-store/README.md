@@ -129,8 +129,10 @@ are namespaced by class, scoped name and digest; backend IDs by class. This
 precedes logical lookup for explicit, native, and content-derived IDs. Producer
 secrets/IDs and software versions are not identity inputs. Retrying v1 bytes
 with newly attested classification is a different observation, not promotion.
-Browser span payloads omit nested events; event payloads include parent IDs, not
-the parent payload or siblings. Scoped readers must enforce the existing
+Backend and legacy span payloads retain the full event array. Browser spans
+omit it because each event has its own binding. For every origin, a span-event
+payload contains only the event, its index and the parent's trace and span IDs,
+not the parent payload or siblings. Scoped readers must enforce the existing
 authority/source/digest restrictions **and** exact browser contract name/digest
 before evaluating user SQL. The SQLite relation exposes `source_class` and
 `bound_contract_name`; unbound backend/legacy application evidence retains its
