@@ -52,11 +52,11 @@ constructs the complete `RuntimeInput` (including `_random`) once per call, requ
 the bound version and validates the `RuntimeDecision`. Transport retries within the
 call reuse the input; a new `decide` call is not a replay token.
 
-On a successful response the SDK emits one [`flaggo.decision.received` log](fixtures/telemetry/01-decision-received.json)
-through the application's OpenTelemetry logger, then returns the response.
+On a successful response the SDK emits one [`flaggo.decision.received` log](fixtures/telemetry-v2/forwarded-logs.json)
+with the original application inputs through the application's OpenTelemetry logger.
 The application decides **whether and how to apply the result**. Its ordinary logs,
 metrics or traces can describe actual use or an outcome; it should not emit a second
-receipt. The [event schema](schemas/telemetry-events-v1.schema.json) describes a local
+receipt. The [event schema](schemas/telemetry-events-v2.schema.json) describes a local
 observation, not proof of application, successful export or durable ingestion.
 Decision evaluation does not call or wait for the telemetry pipeline.
 

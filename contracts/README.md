@@ -32,8 +32,9 @@ The [target OpenAPI](openapi/flaggo-management-v5.yaml),
 [golden exchanges](fixtures/management-v5/) specify the management part of
 [application-level analysis](../docs/design/architecture/APPLICATION_ANALYSIS.md).
 Contract Service implements decision deployment, owner intent and version
-discovery on v5 only. Candidate lifecycle (#115), the SDK and worker clients
-still need their coordinated cutover. This is not yet a complete release:
+discovery on v5 only. The TypeScript SDK uses these operations. Candidate
+lifecycle (#115), worker clients and examples still need their coordinated
+cutover. This is not yet a complete release:
 the v4 clients cannot use this service. Runtime stays on v4.
 
 All paths here are relative to
@@ -94,15 +95,11 @@ a deployment field nor a condition for admission or activation.
    leaves both versions unchanged. Losing submission permission alone does
    not revoke the activation worker's independent permission.
 
-At cutover, point the management input in the
-[SDK generator](../packages/sdk-typescript/scripts/generate.mjs) at v5.
-Replace learning/evidence authoring types with `DecisionContractDefinition`
-and `DecisionContract`, expose `ApplicationObjective` and `ContractVersionCatalog`,
-and bind `AnalysisCandidateSubmission` to its target. Update the
-[deployment helper](../examples/contract-deployment.mjs), adaptive worker and
-both Tetris examples together with service consumers. Do not change the
-deployment, runtime or problem schema inputs, or select a management version
-at runtime.
+The [SDK generator](../packages/sdk-typescript/scripts/generate.mjs) uses v5
+management models without changing deployment, runtime or problem versions.
+The [deployment helper](../examples/contract-deployment.mjs) validates and
+binds all definitions before the first PUT. Keep its immutable output with
+each release. Deployment neither reads nor changes owner intent.
 
 ## Deployment and runtime configuration
 
@@ -178,19 +175,12 @@ definition-bundle contract and its consumers have been removed.
 
 ## Telemetry contracts
 
-**Staged (#112):** the [application telemetry mapping](otel/README.md#staged-application-telemetry)
-uses the same OTLP endpoints. [Receipt v2](schemas/telemetry-events-v2.schema.json)
-captures the application input snapshot. [Worker capabilities](../modules/evidence-store/src/telemetry.rs)
+The [application telemetry mapping](otel/README.md#staged-application-telemetry)
+uses the same OTLP endpoints. The SDK emits [receipt v2](schemas/telemetry-events-v2.schema.json)
+with the application input snapshot. [Worker capabilities](../modules/evidence-store/src/telemetry.rs)
 and [saved results](schemas/telemetry-query-result-v1.schema.json) make the exact
-target optional for application discovery. These artifacts do not switch the
-SDK, materializer, SQLite adapter or coordinator to the new interfaces.
-
-**Shipped:**
-[`telemetry-events-v1.schema.json`](schemas/telemetry-events-v1.schema.json)
-defines the strict logical projection of Flaggo-owned OpenTelemetry log events.
-It currently covers the built-in `flaggo.decision.received` observation. The
-schema validates its event name, attributes, evaluation provenance, identities,
-and result representation without duplicating the surrounding OTLP envelope.
+target optional for application discovery. Materializer, SQLite adapter and
+coordinator integration are still pending.
 The pre-cutover materializer still expects the removed v4 current catalog;
 the v5 version catalog is not a telemetry routing interface.
 

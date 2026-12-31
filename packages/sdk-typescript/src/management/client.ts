@@ -7,6 +7,8 @@ import type {
   DecisionContract as GeneratedDecisionContract,
 } from "../generated/management-models.generated.js";
 import {
+  validateApplicationObjective,
+  validateContractVersionCatalog,
   validateDecisionContract,
   validateDecisionContractValidationResult,
   validateDecisionContractVersion,
@@ -20,15 +22,17 @@ import {
   record,
 } from "../internal/guards.js";
 import { createTransport } from "../internal/transport.js";
-import { resourceScopePath, sameAuthority } from "../internal/resource.js";
+import { managementScopePath, sameAuthority } from "../internal/resource.js";
 import {
   assertInputSchema,
   assertResponseSchema,
 } from "../internal/validators.js";
 import type { JsonValue, Sha256Digest } from "../shared/types.js";
 import type {
+  ApplicationObjective,
   ContractClient,
   ContractClientConfiguration,
+  ContractVersionCatalog,
   DecisionContractValidationResult,
   DecisionContractVersion,
   DecisionContractVersionList,
@@ -116,9 +120,27 @@ function versionListOrThrow(
   return value as DecisionContractVersionList;
 }
 
-function validateListQuery(
+function objectiveOrThrow(value: unknown): ApplicationObjective {
+  assertResponseSchema(validateApplicationObjective, value, "application objective");
+  return value as ApplicationObjective;
+}
+
+function catalogOrThrow(value: unknown): ContractVersionCatalog {
+  assertResponseSchema(validateContractVersionCatalog, value, "contract version catalog");
+  const catalog = value as ContractVersionCatalog;
+  for (const [index, version] of catalog.versions.entries()) {
+    const previous = catalog.versions[index - 1];
+    if (previous && (previous.name > version.name
+      || (previous.name === version.name && previous.contractDigest >= version.contractDigest))) {
+      throw new InvalidServerResponseError("Flaggo returned duplicate or unordered contract versions.");
+    }
+  }
+  return catalog;
+}
+
+function listQuerySuffix(
   query: ListContractVersionsQuery,
-): URLSearchParams {
+): string {
   const raw = record(query);
   if (
     raw === undefined
@@ -153,14 +175,14 @@ function validateListQuery(
   if (query.cursor !== undefined) {
     parameters.set("cursor", query.cursor);
   }
-  return parameters;
+  return parameters.size === 0 ? "" : `?${parameters.toString()}`;
 }
 
 export function createContractClient(
   configuration: ContractClientConfiguration,
 ): ContractClient {
   validateConfiguration(configuration);
-  const scopePath = resourceScopePath(configuration.authority);
+  const scopePath = managementScopePath(configuration.authority);
   const authority = Object.freeze({ ...configuration.authority });
   const transport = createTransport(configuration);
   function validateContract(value: unknown): void {
@@ -171,6 +193,53 @@ export function createContractClient(
   }
 
   return {
+    async getObjective(options = {}) {
+      return transport.request({
+        method: "GET",
+        path: `${scopePath}/objective`,
+        options,
+        successStatuses: [200],
+        responseDescription: "application objective read",
+        parse: objectiveOrThrow,
+      });
+    },
+
+    async putObjective(objective, options = {}) {
+      if (objective === undefined) inputError("/", "An explicit application objective is required.");
+      let declaration: string | null;
+      return transport.request({
+        method: "PUT",
+        path: `${scopePath}/objective`,
+        body: objective,
+        // Read back an uncertain write before replacing a later owner's declaration.
+        options: { ...options, retry: { maxAttempts: 1 } },
+        successStatuses: [200],
+        responseDescription: "application objective replacement",
+        validateBody(value) {
+          assertInputSchema(validateApplicationObjective, value, "ApplicationObjective");
+          declaration = (value as ApplicationObjective).declaration;
+        },
+        parse(value) {
+          const committed = objectiveOrThrow(value);
+          if (committed.declaration !== declaration) {
+            throw new InvalidServerResponseError("Flaggo returned a different objective declaration.");
+          }
+          return committed;
+        },
+      });
+    },
+
+    async getVersionCatalog(query = {}, options = {}) {
+      return transport.request({
+        method: "GET",
+        path: `${scopePath}/decision-contract-catalog${listQuerySuffix(query)}`,
+        options,
+        successStatuses: [200],
+        responseDescription: "contract version catalog",
+        parse: catalogOrThrow,
+      });
+    },
+
     async validate(contract, options = {}) {
       const name = contractName(contract);
       return transport.request({
@@ -233,12 +302,10 @@ export function createContractClient(
 
     async listVersions(contractNameValue, query = {}, options = {}) {
       assertDecisionName(contractNameValue);
-      const parameters = validateListQuery(query);
-      const suffix = parameters.size === 0 ? "" : `?${parameters.toString()}`;
       return transport.request({
         method: "GET",
         path: `${scopePath}/decision-contracts/${encodeURIComponent(contractNameValue)}`
-          + `/versions${suffix}`,
+          + `/versions${listQuerySuffix(query)}`,
         options,
         successStatuses: [200],
         responseDescription: "contract-version list",

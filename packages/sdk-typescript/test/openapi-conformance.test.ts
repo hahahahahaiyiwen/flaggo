@@ -104,9 +104,12 @@ function expectRequired(schema: JsonSchema, required: string[]): void {
 
 describe("OpenAPI shared-contract alignment", () => {
   const runtime = yamlDocument("flaggo-runtime-v4.yaml");
-  const management = yamlDocument("flaggo-management-v4.yaml");
+  const management = yamlDocument("flaggo-management-v5.yaml");
+  const scope = "/v5/tenants/{tenant}/applications/{application}/environments/{environment}";
+  const named = `${scope}/decision-contracts/{contractName}`;
+  const exact = `${named}/versions/{contractDigest}`;
   const runtimeModels = jsonSchema("runtime-models-v4.schema.json");
-  const managementModels = jsonSchema("management-models-v4.schema.json");
+  const managementModels = jsonSchema("management-models-v5.schema.json");
   const problemDetails = jsonSchema("problem-details-v4.schema.json");
 
   it("exposes only runtime decisions and health from the runtime API", () => {
@@ -120,38 +123,50 @@ describe("OpenAPI shared-contract alignment", () => {
   it("exposes named DecisionContracts with immutable digest versions", () => {
     expect(management.openapi).toBe("3.1.0");
     expect(Object.keys(management.paths)).toEqual([
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contract-catalog/current",
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}",
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/validate",
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions",
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}",
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/candidates",
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables",
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables/history",
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables/{executableDigest}/activate",
+      `${scope}/objective`,
+      named,
+      `${named}/validate`,
+      `${named}/versions`,
+      exact,
+      `${exact}/candidates`,
+      `${exact}/executables`,
+      `${exact}/executables/history`,
+      `${exact}/executables/{executableDigest}/activate`,
       "/health/live",
       "/health/ready",
+      `${scope}/decision-contract-catalog`,
     ]);
+
+    const readObjective = operation(management, `${scope}/objective`, "get");
+    const putObjective = operation(management, `${scope}/objective`, "put");
+    expect(readObjective.operationId).toBe("getApplicationObjective");
+    expect(putObjective.operationId).toBe("putApplicationObjective");
+    expect(putObjective.requestBody?.content?.["application/json"]?.schema.$ref)
+      .toBe("../schemas/management-models-v5.schema.json#/$defs/ApplicationObjective");
+    for (const op of [readObjective, putObjective]) {
+      expect(op.responses["200"]?.$ref).toBe("#/components/responses/ApplicationObjective");
+      expect(op.responses["403"]?.$ref).toBe("#/components/responses/Problem");
+    }
 
     const catalog = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contract-catalog/current",
+      `${scope}/decision-contract-catalog`,
       "get",
     );
-    expect(catalog.operationId).toBe("getCurrentContractCatalog");
+    expect(catalog.operationId).toBe("getContractVersionCatalog");
     expect(catalog.security).toBeUndefined();
     expectParameters(catalog, [
-      "#/components/parameters/IfNoneMatchHeader",
       "#/components/parameters/CorrelationIdHeader",
+      "#/components/parameters/PageLimitQuery",
+      "#/components/parameters/PageCursorQuery",
     ]);
     expect(catalog.responses["200"]?.$ref).toBe(
-      "#/components/responses/CurrentContractCatalog",
+      "#/components/responses/ContractVersionCatalog",
     );
-    expect(catalog.responses["304"]).toBeDefined();
 
     const validate = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/validate",
+      `${named}/validate`,
       "post",
     );
     expect(validate.operationId).toBe("validateDecisionContract");
@@ -166,12 +181,12 @@ describe("OpenAPI shared-contract alignment", () => {
     expectResponseSchema(
       validate,
       "200",
-      "../schemas/management-models-v4.schema.json#/$defs/DecisionContractValidationResult",
+      "../schemas/management-models-v5.schema.json#/$defs/DecisionContractValidationResult",
     );
 
     const deployContract = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}",
+      named,
       "put",
     );
     expect(deployContract.operationId).toBe("deployDecisionContract");
@@ -192,7 +207,7 @@ describe("OpenAPI shared-contract alignment", () => {
 
     const getCurrent = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}",
+      named,
       "get",
     );
     expect(getCurrent.operationId).toBe("getCurrentDecisionContract");
@@ -207,7 +222,7 @@ describe("OpenAPI shared-contract alignment", () => {
 
     const listVersions = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions",
+      `${named}/versions`,
       "get",
     );
     expect(listVersions.operationId).toBe("listDecisionContractVersions");
@@ -224,7 +239,7 @@ describe("OpenAPI shared-contract alignment", () => {
 
     const getVersion = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}",
+      exact,
       "get",
     );
     expect(getVersion.operationId).toBe("getDecisionContractVersion");
@@ -240,7 +255,7 @@ describe("OpenAPI shared-contract alignment", () => {
 
     const submitCandidate = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/candidates",
+      `${exact}/candidates`,
       "post",
     );
     expect(submitCandidate.operationId).toBe("submitAnalysisCandidate");
@@ -267,7 +282,7 @@ describe("OpenAPI shared-contract alignment", () => {
 
     const listExecutables = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables",
+      `${exact}/executables`,
       "get",
     );
     expect(listExecutables.operationId).toBe("listDecisionExecutables");
@@ -285,12 +300,12 @@ describe("OpenAPI shared-contract alignment", () => {
 
     const activateExecutable = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables/{executableDigest}/activate",
+      `${exact}/executables/{executableDigest}/activate`,
       "post",
     );
     const history = operation(
       management,
-      "/v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/executables/history",
+      `${exact}/executables/history`,
       "get",
     );
     expect(history.operationId).toBe("listDecisionExecutableHistory");
@@ -334,7 +349,7 @@ describe("OpenAPI shared-contract alignment", () => {
         "application/json"
       ]?.schema?.$ref,
     ).toBe(
-      "../schemas/management-models-v4.schema.json#/$defs/DecisionContract",
+      "../schemas/management-models-v5.schema.json#/$defs/DecisionContract",
     );
     for (const status of ["409", "415", "422", "503"]) {
       expect(deployContract.responses[status]?.$ref).toBe(
@@ -366,10 +381,12 @@ describe("OpenAPI shared-contract alignment", () => {
       "versions",
       "nextCursor",
     ]);
-    expectRequired(managementModels.$defs!.CurrentContractCatalog!, [
-      "contracts",
+    expectRequired(managementModels.$defs!.ApplicationObjective!, ["declaration"]);
+    expectRequired(managementModels.$defs!.ContractVersionCatalog!, [
+      "versions", "nextCursor",
     ]);
     expectRequired(managementModels.$defs!.AnalysisCandidateSubmission!, [
+      "contractDigest",
       "rules",
       "provenance",
     ]);

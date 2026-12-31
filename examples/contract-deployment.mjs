@@ -65,7 +65,10 @@ export async function deployContracts({
       );
     }
     names.add(contractName);
-    sources.push({ source: contractReference, contract });
+    sources.push({
+      source: contractReference,
+      contract: bindDecisionContract(contract, manifest.authority),
+    });
   }
 
   const client = createContractClient({
@@ -75,17 +78,12 @@ export async function deployContracts({
   });
   const contracts = [];
   for (const source of sources) {
-    const contract = bindDecisionContract(
-      source.contract,
-      manifest.authority,
-    );
     const response = await client.deploy(
-      contract,
+      source.contract,
       signal === undefined ? {} : { signal },
     );
     contracts.push({
       ...source,
-      contract,
       deployment: response.value,
     });
   }

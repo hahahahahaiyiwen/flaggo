@@ -22,7 +22,7 @@ const schemas = {
     output: resolve(generatedRoot, "runtime-models.generated.ts"),
   },
   management: {
-    source: resolve(schemaRoot, "management-models-v4.schema.json"),
+    source: resolve(schemaRoot, "management-models-v5.schema.json"),
     output: resolve(generatedRoot, "management-models.generated.ts"),
   },
   deployment: {
@@ -67,7 +67,7 @@ async function generatedTypes(source) {
   }));
 }
 
-function generatedValidators(schema, validators) {
+function generatedValidators(schema, validators, references = []) {
   const ajv = new Ajv2020({
     allErrors: true,
     allowUnionTypes: true,
@@ -81,6 +81,7 @@ function generatedValidators(schema, validators) {
     strictTypes: false,
   });
   addFormats(ajv);
+  for (const reference of references) ajv.addSchema(reference);
   ajv.addSchema(schema);
 
   for (const schemaId of Object.values(validators)) {
@@ -122,13 +123,24 @@ const [
   Object.values(schemas).map(async ({ source }) =>
     JSON.parse(await readFile(source, "utf8"))),
 );
+const telemetrySchema = JSON.parse(
+  await readFile(resolve(schemaRoot, "telemetry-events-v2.schema.json"), "utf8"),
+);
 const runtimeValidators = {
   validateRuntimeInput:
     `${runtimeSchema.$id}#/$defs/RuntimeInput`,
   validateRuntimeDecision:
     `${runtimeSchema.$id}#/$defs/RuntimeDecision`,
+  validateDecisionInputs:
+    `${telemetrySchema.$id}#/$defs/DecisionInputs`,
 };
 const managementValidators = {
+  validateApplicationObjective:
+    `${managementSchema.$id}#/$defs/ApplicationObjective`,
+  validateContractVersionCatalog:
+    `${managementSchema.$id}#/$defs/ContractVersionCatalog`,
+  validateDecisionContractDefinition:
+    `${managementSchema.$id}#/$defs/DecisionContractDefinition`,
   validateDecisionContract:
     `${managementSchema.$id}#/$defs/DecisionContract`,
   validateDecisionContractValidationResult:
@@ -157,7 +169,9 @@ const outputs = new Map([
   [schemas.problem.output, await generatedTypes(schemas.problem.source)],
   [
     resolve(generatedRoot, "runtime-validators.generated.mjs"),
-    generatedValidators(runtimeSchema, runtimeValidators),
+    generatedValidators(runtimeSchema, runtimeValidators, [
+      { $id: telemetrySchema.$id, $defs: telemetrySchema.$defs },
+    ]),
   ],
   [
     resolve(generatedRoot, "runtime-validators.generated.d.mts"),

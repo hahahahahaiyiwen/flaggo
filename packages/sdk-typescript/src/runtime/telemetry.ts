@@ -2,24 +2,23 @@ import type { Logger, LogRecord } from "@opentelemetry/api-logs";
 import { logs } from "@opentelemetry/api-logs";
 
 import { SDK_VERSION } from "../generated/package-version.generated.js";
+import { validateDecisionInputs } from "../generated/runtime-validators.generated.mjs";
 import {
   hasOnlyKeys,
   inputError,
   record,
 } from "../internal/guards.js";
 import { serializeJson } from "../internal/serialization.js";
+import { assertInputSchema } from "../internal/validators.js";
 import type {
   FlaggoResponseMetadata,
+  JsonObject,
   JsonValue,
   Sha256Digest,
 } from "../shared/types.js";
 import type { RuntimeDecision, RuntimeEvaluation } from "./types.js";
 
 export type FlaggoTelemetryLogger = Pick<Logger, "emit">;
-
-export interface CorrelationAttributes {
-  readonly [name: string]: string | number | boolean;
-}
 
 export interface FlaggoTelemetryConfiguration {
   readonly logger?: FlaggoTelemetryLogger;
@@ -33,14 +32,14 @@ export interface DecisionTelemetryContext {
   readonly result: JsonValue;
   readonly resultHash: Sha256Digest;
   readonly evaluation: RuntimeEvaluation;
-  readonly correlation?: CorrelationAttributes;
+  readonly inputAttributes: JsonObject;
 }
 
 export interface DecisionReceivedTelemetryInput<TResult extends JsonValue = JsonValue> {
   readonly contractName: string;
   readonly decision: RuntimeDecision<TResult>;
   readonly metadata?: FlaggoResponseMetadata;
-  readonly correlation?: CorrelationAttributes;
+  readonly inputAttributes: JsonObject;
 }
 
 export interface FlaggoTelemetry {
@@ -51,7 +50,6 @@ export interface FlaggoTelemetry {
 }
 
 const defaultLogger = logs.getLogger("@flaggo/sdk", SDK_VERSION);
-const correlationNamePattern = /^[A-Za-z][A-Za-z0-9_]{0,127}$/u;
 type TelemetryAttributes = NonNullable<LogRecord["attributes"]>;
 
 export function createFlaggoTelemetry(
@@ -73,7 +71,8 @@ export function recordDecisionReceived<TResult extends JsonValue>(
   const decisionId = createDecisionId();
   const resultJson = serializeJson(input.decision.result).body;
   const resultHash = sha256(resultJson);
-  const correlation = validateCorrelation(input.correlation, "/correlation");
+  const snapshot = serializeJson(input.inputAttributes);
+  assertInputSchema(validateDecisionInputs, snapshot.value, "Decision inputs");
   const context: DecisionTelemetryContext = {
     decisionId,
     contractName: input.contractName,
@@ -82,9 +81,10 @@ export function recordDecisionReceived<TResult extends JsonValue>(
     result: input.decision.result,
     resultHash,
     evaluation: input.decision.evaluation,
-    ...(correlation === undefined ? {} : { correlation }),
+    inputAttributes: snapshot.value as JsonObject,
   };
   logger.emit({
+    timestamp: Date.now(),
     eventName: "flaggo.decision.received",
     attributes: {
       "flaggo.signal": "decision.received",
@@ -92,13 +92,13 @@ export function recordDecisionReceived<TResult extends JsonValue>(
       "flaggo.contract.name": input.contractName,
       "flaggo.contract.digest": input.decision.contractDigest,
       "flaggo.executable.digest": input.decision.executableDigest,
+      "flaggo.input.attributes.json": snapshot.body,
       "flaggo.result.json": resultJson,
       "flaggo.result.hash": resultHash,
       ...evaluationAttributes(input.decision.evaluation),
       ...(input.metadata?.correlationId === undefined
         ? {}
         : { "flaggo.request.correlation_id": input.metadata.correlationId }),
-      ...correlationAttributes(input.correlation),
     },
   });
   return context;
@@ -143,57 +143,6 @@ function evaluationAttributes(
     };
   }
   return { "flaggo.evaluation.source": "default" };
-}
-
-function correlationAttributes(
-  correlation: CorrelationAttributes | undefined,
-): TelemetryAttributes {
-  const validated = validateCorrelation(correlation, "/correlation");
-  if (validated === undefined) return {};
-  return Object.fromEntries(
-    Object.entries(validated).map(([name, value]) => [
-      `flaggo.correlation.${name}`,
-      value,
-    ]),
-  );
-}
-
-function validateCorrelation(
-  correlation: CorrelationAttributes | undefined,
-  path: string,
-): CorrelationAttributes | undefined {
-  if (correlation === undefined) return undefined;
-  const raw = record(correlation);
-  if (raw === undefined) {
-    inputError(path, "Correlation attributes must be a plain object.");
-  }
-  const result: Record<string, string | number | boolean> = Object.create(null);
-  for (const [name, value] of Object.entries(raw)) {
-    if (!correlationNamePattern.test(name)) {
-      inputError(
-        `${path}/${name}`,
-        "Correlation attribute names must begin with a letter and contain only letters, digits, and underscores.",
-      );
-    }
-    if (
-      typeof value !== "string"
-      && typeof value !== "number"
-      && typeof value !== "boolean"
-    ) {
-      inputError(
-        `${path}/${name}`,
-        "Correlation attribute values must be strings, numbers, or booleans.",
-      );
-    }
-    if (typeof value === "number" && !Number.isFinite(value)) {
-      inputError(
-        `${path}/${name}`,
-        "Numeric correlation attribute values must be finite.",
-      );
-    }
-    result[name] = value;
-  }
-  return result;
 }
 
 function createDecisionId(): string {

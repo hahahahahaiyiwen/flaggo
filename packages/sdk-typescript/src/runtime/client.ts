@@ -20,8 +20,7 @@ import {
   assertInputSchema,
   assertResponseSchema,
 } from "../internal/validators.js";
-import type { JsonValue, RequestOptions, Sha256Digest } from "../shared/types.js";
-import type { CorrelationAttributes } from "./telemetry.js";
+import type { JsonObject, JsonValue, RequestOptions, Sha256Digest } from "../shared/types.js";
 import type {
   DecisionBinding,
   DecisionCatalog,
@@ -198,6 +197,7 @@ export function createDecisionClient<TCatalog extends DecisionCatalog>(
       const input = completeInput(request, random);
       const encodedName = encodeURIComponent(contractName);
       const encodedDigest = encodeURIComponent(binding.contractDigest);
+      let inputAttributes!: JsonObject;
       const response = await transport.request({
         method: "POST",
         path: `${validated.scopePath}/decision-contracts/${encodedName}/versions/${encodedDigest}/decisions`,
@@ -207,6 +207,9 @@ export function createDecisionClient<TCatalog extends DecisionCatalog>(
         responseDescription: "runtime evaluation",
         validateBody(value) {
           assertInputSchema(validateRuntimeInput, value, "RuntimeInput");
+          // The transport owns this serialized snapshot across all retry attempts.
+          const { _random, ...attributes } = (value as { attributes: JsonObject }).attributes;
+          inputAttributes = attributes;
         },
         parse(value) {
           return decisionOrThrow<ResultOf<TCatalog[TName]>>(
@@ -215,33 +218,13 @@ export function createDecisionClient<TCatalog extends DecisionCatalog>(
           );
         },
       });
-      const correlation = scalarCorrelationAttributes(request.attributes);
       emitDecisionReceived(telemetry, {
         contractName,
         decision: response.value,
         metadata: response.metadata,
-        ...(correlation === undefined ? {} : { correlation }),
+        inputAttributes,
       });
       return response;
     },
   };
-}
-
-function scalarCorrelationAttributes(
-  attributes: unknown,
-): CorrelationAttributes | undefined {
-  if (attributes === undefined) return undefined;
-  const raw = record(attributes);
-  if (raw === undefined) return undefined;
-  const correlation: Record<string, string | number | boolean> = Object.create(null);
-  for (const [name, value] of Object.entries(raw)) {
-    if (
-      typeof value === "string"
-      || typeof value === "boolean"
-      || (typeof value === "number" && Number.isFinite(value))
-    ) {
-      correlation[name] = value;
-    }
-  }
-  return Object.keys(correlation).length === 0 ? undefined : correlation;
 }

@@ -260,7 +260,7 @@ test("Flaggo provider emits application metrics, logs, and a correlated decision
     assert.equal(span.name, "tetris.drop_interval.select");
     assert.equal(span.attributes["tetris.drop_interval.ms"], 200);
     assert.equal(
-      decisionRecord?.attributes["flaggo.correlation.exposure_id"],
+      JSON.parse(decisionRecord.attributes["flaggo.input.attributes.json"]).exposure_id,
       applicationRecord?.attributes["tetris.exposure.id"],
     );
     assert.equal(

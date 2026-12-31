@@ -1,23 +1,24 @@
 import type {
+  ApplicationObjective as GeneratedApplicationObjective,
   Attribute as GeneratedAttribute,
   AuthoredExecutable as GeneratedAuthoredExecutable,
   AuthoredRule as GeneratedAuthoredRule,
   AuthoredWhen as GeneratedAuthoredWhen,
+  ContractVersionCatalog as GeneratedContractVersionCatalog,
+  ContractVersionCatalogEntry as GeneratedContractVersionCatalogEntry,
   DecisionContract as GeneratedDecisionContract,
+  DecisionContractDefinition as GeneratedDecisionContractDefinition,
   DecisionContractVersion as GeneratedDecisionContractVersion,
   DecisionContractVersionList as GeneratedDecisionContractVersionList,
   DecisionContractVersionSummary as GeneratedDecisionContractVersionSummary,
-  Evidence as GeneratedEvidence,
   ExpressionReturn as GeneratedExpressionReturn,
-  Guardrail as GeneratedGuardrail,
-  Learning as GeneratedLearning,
-  LearningObjective as GeneratedLearningObjective,
-  LearningPolicy as GeneratedLearningPolicy,
   LiteralReturn as GeneratedLiteralReturn,
   Result as GeneratedResult,
   ValidationIssue as GeneratedValidationIssue,
   ValueSchema as GeneratedValueSchema,
 } from "../generated/management-models.generated.js";
+import { validateDecisionContractDefinition } from "../generated/management-validators.generated.mjs";
+import { assertInputSchema } from "../internal/validators.js";
 import type { AuthorityScope } from "../configuration/types.js";
 import type {
   DeepReadonly,
@@ -47,29 +48,24 @@ export type AuthoredExecutable<TResult extends JsonValue = JsonValue> =
   Omit<DeepReadonly<GeneratedAuthoredExecutable>, "rules"> & {
     readonly rules: readonly AuthoredRule<TResult>[];
   };
-export type LearningPolicy = DeepReadonly<GeneratedLearningPolicy>;
-export type EvidenceDefinition = DeepReadonly<GeneratedEvidence>;
-export type Guardrail = DeepReadonly<GeneratedGuardrail>;
-export type LearningObjective = DeepReadonly<GeneratedLearningObjective>;
-export type LearningDefinition = DeepReadonly<GeneratedLearning>;
+export type ApplicationObjective = DeepReadonly<GeneratedApplicationObjective>;
 
 export type ContractResult<TResult extends JsonValue = JsonValue> =
   Omit<DeepReadonly<GeneratedResult>, "default"> & {
     readonly default: TResult;
   };
 
-export type DecisionContract<TResult extends JsonValue = JsonValue> =
+export type DecisionContractDefinition<TResult extends JsonValue = JsonValue> =
   Omit<
-    DeepReadonly<GeneratedDecisionContract>,
-    "authority" | "result" | "authoredExecutable"
+    DeepReadonly<GeneratedDecisionContractDefinition>,
+    "result" | "authoredExecutable"
   > & {
-    readonly authority: AuthorityScope;
     readonly result: ContractResult<TResult>;
     readonly authoredExecutable?: AuthoredExecutable<TResult>;
   };
 
-export type DecisionContractDefinition<TResult extends JsonValue = JsonValue> =
-  Omit<DecisionContract<TResult>, "authority">;
+export type DecisionContract<TResult extends JsonValue = JsonValue> =
+  DecisionContractDefinition<TResult> & Pick<DeepReadonly<GeneratedDecisionContract>, "authority">;
 
 export type ValidationIssue = DeepReadonly<GeneratedValidationIssue>;
 
@@ -112,6 +108,15 @@ export type DecisionContractVersionList =
     readonly versions: readonly DecisionContractVersionSummary[];
   };
 
+export type ContractVersionCatalogEntry =
+  Omit<DeepReadonly<GeneratedContractVersionCatalogEntry>, "contractDigest" | "activeExecutableDigest">
+  & Pick<DecisionContractVersionSummary, "contractDigest" | "activeExecutableDigest">;
+
+export type ContractVersionCatalog =
+  Omit<DeepReadonly<GeneratedContractVersionCatalog>, "versions"> & {
+    readonly versions: readonly ContractVersionCatalogEntry[];
+  };
+
 export interface ListContractVersionsQuery {
   readonly limit?: number;
   readonly cursor?: string;
@@ -122,6 +127,18 @@ export type ContractClientConfiguration = TransportConfiguration & {
 };
 
 export interface ContractClient {
+  getObjective(options?: RequestOptions): Promise<FlaggoResponse<ApplicationObjective>>;
+
+  putObjective(
+    objective: ApplicationObjective,
+    options?: Omit<RequestOptions, "retry">,
+  ): Promise<FlaggoResponse<ApplicationObjective>>;
+
+  getVersionCatalog(
+    query?: ListContractVersionsQuery,
+    options?: RequestOptions,
+  ): Promise<FlaggoResponse<ContractVersionCatalog>>;
+
   validate<TResult extends JsonValue>(
     contract: DecisionContract<TResult>,
     options?: RequestOptions,
@@ -153,6 +170,7 @@ export interface ContractClient {
 export function defineDecisionContract<TResult extends JsonValue>(
   contract: DecisionContractDefinition<TResult>,
 ): DecisionContractDefinition<TResult> {
+  assertInputSchema(validateDecisionContractDefinition, contract, "DecisionContract definition");
   return contract;
 }
 
@@ -161,7 +179,7 @@ export function bindDecisionContract<TResult extends JsonValue>(
   authority: AuthorityScope,
 ): DecisionContract<TResult> {
   return {
-    ...contract,
+    ...defineDecisionContract(contract),
     authority: { ...authority },
   };
 }
