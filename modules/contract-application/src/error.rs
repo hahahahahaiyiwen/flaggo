@@ -1,9 +1,9 @@
 use axum::http::StatusCode;
 use flaggo_contract::ContractError;
 use flaggo_contract_store::ContractStoreError;
-use flaggo_executable_store::ExecutableStoreError;
+use flaggo_executable_store::{CandidateAccessError, ExecutableStoreError};
 use flaggo_expression::{ExecutableCompilationError, ExecutableMaterializationError};
-use flaggo_service_hosting::{HttpJsonError, Problem};
+use flaggo_service_hosting::{Access, HttpJsonError, Problem, SecurityError, require_access};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -13,18 +13,12 @@ pub enum ServiceError {
     InvalidArgument,
     #[error("The objective declaration must be nonblank text or null.")]
     InvalidObjective,
-    #[error("The route scope and name must equal the DecisionContract authority and name.")]
+    #[error("The submitted contract identity must match the addressed resource.")]
     ResourceMismatch,
     #[error("The decision contract failed semantic validation.")]
     InvalidContract,
     #[error("The requested DecisionContract resource does not exist.")]
     NotFound,
-    #[error("Contract '{name}' current digest is '{}', not '{requested}'.", .current.as_deref().unwrap_or("<none>"))]
-    Stale {
-        name: String,
-        requested: String,
-        current: Option<String>,
-    },
     #[error("{0}")]
     Integrity(String),
     #[error(transparent)]
@@ -66,15 +60,18 @@ impl ServiceError {
             | Self::ExecutableStore(E::InvalidArgument { .. } | E::Timestamp(_))
             | Self::ContractStore(C::Timestamp(_)) => ("invalid", "validation"),
             Self::NotFound
+            | Self::ExecutableStore(E::VersionNotFound)
             | Self::ContractStore(C::NotFound { .. })
             | Self::ExecutableStore(E::NotFound(_) | E::ContractMismatch { .. }) => {
                 ("invalid", "not_found")
             }
-            Self::Stale { .. } => ("stale", "conflict"),
+            Self::ExecutableStore(E::Access(CandidateAccessError::Unavailable)) => {
+                ("unavailable", "dependency")
+            }
+            Self::ExecutableStore(E::Access(_)) => ("invalid", "authorization"),
             Self::ExecutableStore(
                 E::ActivationConflict { .. }
                 | E::CandidateConflict { .. }
-                | E::CurrentContractConflict { .. }
                 | E::AdmissionConflict { .. }
                 | E::LifecycleConflict { .. },
             ) => ("conflict", "conflict"),
@@ -153,18 +150,25 @@ impl ServiceError {
                     _ => error.to_string(),
                 },
             ),
-            Self::NotFound | Self::ContractStore(C::NotFound { .. }) => (
+            Self::NotFound
+            | Self::ExecutableStore(E::VersionNotFound)
+            | Self::ContractStore(C::NotFound { .. }) => (
                 StatusCode::NOT_FOUND,
                 "contract-version-not-found",
                 "Decision contract not found",
                 "The requested DecisionContract resource does not exist.".into(),
             ),
-            Self::Stale { .. } => (
-                StatusCode::CONFLICT,
-                "stale-contract-digest",
-                "Stale contract digest",
-                self.to_string(),
-            ),
+            Self::ExecutableStore(E::Access(error)) => {
+                return match error {
+                    CandidateAccessError::Forbidden => {
+                        require_access(Access::Forbidden).unwrap_err()
+                    }
+                    CandidateAccessError::Hidden => require_access(Access::Hidden).unwrap_err(),
+                    CandidateAccessError::Unavailable => {
+                        SecurityError::Unavailable(error.to_string()).problem()
+                    }
+                };
+            }
             Self::ExecutableStore(E::AdmissionConflict { .. }) => (
                 StatusCode::CONFLICT,
                 "candidate-admission-conflict",
@@ -189,9 +193,7 @@ impl ServiceError {
                 "Activation conflict",
                 "Runtime authority changed before the requested activation completed.".into(),
             ),
-            Self::ExecutableStore(
-                E::CandidateConflict { .. } | E::CurrentContractConflict { .. },
-            ) => (
+            Self::ExecutableStore(E::CandidateConflict { .. }) => (
                 StatusCode::CONFLICT,
                 "activation-conflict",
                 "Activation conflict",

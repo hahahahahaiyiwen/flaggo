@@ -12,6 +12,19 @@ use std::sync::{
 };
 use tempfile::TempDir;
 
+struct Allow;
+
+#[async_trait::async_trait]
+impl CandidateAuthorizer for Allow {
+    async fn authorize(
+        &self,
+        _: &ContractResourceId,
+        _: CandidateOperation,
+    ) -> Result<(), CandidateAccessError> {
+        Ok(())
+    }
+}
+
 struct Fixture {
     directory: TempDir,
     store: SqliteExecutableStore,
@@ -97,7 +110,12 @@ async fn competing_manual_activations_have_one_winner_and_supersede_the_loser() 
         let record = fixture.candidate(n);
         fixture
             .store
-            .put_analysis_candidate(&record, &fixture.admission(&record, &n.to_string()), None)
+            .put_analysis_candidate(
+                &Allow,
+                &record,
+                &fixture.admission(&record, &n.to_string()),
+                None,
+            )
             .await
             .unwrap();
         commands.push(CandidateActivationCommand {
@@ -112,8 +130,8 @@ async fn competing_manual_activations_have_one_winner_and_supersede_the_loser() 
         });
     }
     let (a, b) = tokio::join!(
-        fixture.store.activate_candidate(&commands[0], None),
-        fixture.store.activate_candidate(&commands[1], None),
+        fixture.store.activate_candidate(&Allow, &commands[0], None),
+        fixture.store.activate_candidate(&Allow, &commands[1], None),
     );
     assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
     let winner = a.as_ref().ok().or(b.as_ref().ok()).unwrap();
@@ -150,7 +168,7 @@ async fn explicit_concurrent_schema_four_migration_preserves_records() {
     let record = fixture.candidate(1);
     fixture
         .store
-        .put_analysis_candidate(&record, &fixture.admission(&record, "cycle"), None)
+        .put_analysis_candidate(&Allow, &record, &fixture.admission(&record, "cycle"), None)
         .await
         .unwrap();
     let before: Vec<u8> = sqlx::query_scalar("SELECT executable_json FROM decision_executables")
@@ -419,10 +437,10 @@ async fn concurrent_cycle_admissions_are_idempotent_and_conflicts_do_not_leak_ca
     let (a, b) = tokio::join!(
         fixture
             .store
-            .put_analysis_candidate(&first, &admission, None),
+            .put_analysis_candidate(&Allow, &first, &admission, None),
         fixture
             .store
-            .put_analysis_candidate(&first, &admission, None),
+            .put_analysis_candidate(&Allow, &first, &admission, None),
     );
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_ne!(a.created, b.created);
@@ -436,7 +454,7 @@ async fn concurrent_cycle_admissions_are_idempotent_and_conflicts_do_not_leak_ca
     assert!(matches!(
         fixture
             .store
-            .put_analysis_candidate(&second, &other, None)
+            .put_analysis_candidate(&Allow, &second, &other, None)
             .await,
         Err(ExecutableStoreError::AdmissionConflict { .. })
     ));
@@ -462,7 +480,12 @@ async fn automatic_resolution_detects_aba_and_concurrent_resolution_is_idempoten
     }
     fixture
         .store
-        .put_analysis_candidate(&candidate, &fixture.admission(&candidate, "cycle"), None)
+        .put_analysis_candidate(
+            &Allow,
+            &candidate,
+            &fixture.admission(&candidate, "cycle"),
+            None,
+        )
         .await
         .unwrap();
     fixture
@@ -509,7 +532,12 @@ async fn automatic_resolution_detects_aba_and_concurrent_resolution_is_idempoten
         action: AnalysisCandidateResolutionAction::Activate,
     };
     assert_eq!(
-        fixture.store.resolve(&command, None).await.unwrap().outcome,
+        fixture
+            .store
+            .resolve(&Allow, &command, None)
+            .await
+            .unwrap()
+            .outcome,
         AnalysisCandidateResolutionOutcome::Yielded
     );
     command.expected_active_executable = Some(ExecutableLifecycleToken {
@@ -517,8 +545,8 @@ async fn automatic_resolution_detects_aba_and_concurrent_resolution_is_idempoten
         state_version: 3,
     });
     let (a, b) = tokio::join!(
-        fixture.store.resolve(&command, None),
-        fixture.store.resolve(&command, None)
+        fixture.store.resolve(&Allow, &command, None),
+        fixture.store.resolve(&Allow, &command, None)
     );
     let outcomes = [a.unwrap().outcome, b.unwrap().outcome];
     assert!(outcomes.contains(&AnalysisCandidateResolutionOutcome::Activated));
@@ -544,7 +572,12 @@ async fn failed_activation_rolls_back_deactivation_and_preserves_pending_candida
         .unwrap();
     fixture
         .store
-        .put_analysis_candidate(&selected, &fixture.admission(&selected, "cycle"), None)
+        .put_analysis_candidate(
+            &Allow,
+            &selected,
+            &fixture.admission(&selected, "cycle"),
+            None,
+        )
         .await
         .unwrap();
     sqlx::raw_sql(
@@ -568,7 +601,7 @@ async fn failed_activation_rolls_back_deactivation_and_preserves_pending_candida
         action: AnalysisCandidateResolutionAction::Activate,
     };
     assert!(matches!(
-        fixture.store.resolve(&command, None).await,
+        fixture.store.resolve(&Allow, &command, None).await,
         Err(ExecutableStoreError::Database(_))
     ));
     let active = fixture
@@ -586,7 +619,12 @@ async fn failed_activation_rolls_back_deactivation_and_preserves_pending_candida
         .await
         .unwrap();
     assert_eq!(
-        fixture.store.resolve(&command, None).await.unwrap().outcome,
+        fixture
+            .store
+            .resolve(&Allow, &command, None)
+            .await
+            .unwrap()
+            .outcome,
         AnalysisCandidateResolutionOutcome::Activated
     );
     fixture.close().await;
@@ -604,7 +642,7 @@ async fn cancellation_while_blocked_rolls_back_admission_and_candidate() {
         let cancel = Arc::clone(&cancel);
         tokio::spawn(async move {
             store
-                .put_analysis_candidate(&candidate, &admission, Some(cancel))
+                .put_analysis_candidate(&Allow, &candidate, &admission, Some(cancel))
                 .await
         })
     };
@@ -637,7 +675,7 @@ async fn cancellation_while_blocked_rolls_back_admission_and_candidate() {
 }
 
 #[tokio::test]
-async fn manual_activation_fences_candidate_active_token_and_contract_currentness() {
+async fn manual_activation_fences_candidate_active_token_and_exact_resource_without_current() {
     let fixture = Fixture::new().await;
     let initial = fixture.candidate(1);
     let candidate = fixture.candidate(2);
@@ -657,6 +695,7 @@ async fn manual_activation_fences_candidate_active_token_and_contract_currentnes
         fixture
             .store
             .put_analysis_candidate(
+                &Allow,
                 record,
                 &fixture.admission(record, &record.executable_digest),
                 None,
@@ -675,36 +714,35 @@ async fn manual_activation_fences_candidate_active_token_and_contract_currentnes
         },
     };
     assert!(matches!(
-        fixture.store.activate_candidate(&command, None).await,
+        fixture
+            .store
+            .activate_candidate(&Allow, &command, None)
+            .await,
         Err(ExecutableStoreError::ActivationConflict { .. })
     ));
     command.expected_active_executable.state_version = 1;
+    let mut wrong = command.clone();
+    wrong.resource.name = "other".into();
+    assert!(matches!(
+        fixture.store.activate_candidate(&Allow, &wrong, None).await,
+        Err(ExecutableStoreError::VersionNotFound)
+    ));
     sqlx::query("DELETE FROM decision_contract_current")
         .execute(&fixture.pool)
         .await
         .unwrap();
-    assert!(matches!(
-        fixture.store.activate_candidate(&command, None).await,
-        Err(ExecutableStoreError::CurrentContractConflict { .. })
-    ));
-    fixture
-        .contracts
-        .set_current(
-            &ContractResourceId::try_from(&fixture.contract.contract).unwrap(),
-            &fixture.contract.contract_digest,
-            None,
-        )
-        .await
-        .unwrap();
     let result = fixture
         .store
-        .activate_candidate(&command, None)
+        .activate_candidate(&Allow, &command, None)
         .await
         .unwrap();
     assert_eq!(result.state_version, 2);
     assert_eq!(result.superseded_candidate_count, 1);
     assert!(matches!(
-        fixture.store.activate_candidate(&command, None).await,
+        fixture
+            .store
+            .activate_candidate(&Allow, &command, None)
+            .await,
         Err(ExecutableStoreError::CandidateConflict { .. })
     ));
     assert_eq!(

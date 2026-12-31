@@ -18,13 +18,15 @@ both logical stores migrate in one transaction. Failure rolls back both stores,
 including copied admissions and schema metadata. Initialization never resets
 executable state.
 
-SQLite takes a write transaction before reading the current digest. A stale
-digest fails before retry lookup. Proposal provenance identifies retries;
-the store never reads Analysis workspace state.
+SQLite takes a write transaction before checking the actor's operation permission
+and the exact scoped version. Under this same write lock, admission looks up
+workspace/cycle across all names in the application scope. Changing target or
+proposal conflicts. The store never reads Analysis workspace state or uses the
+management current pointer for Candidate writes.
 
 ## Shared policy and adapter responsibilities
 
-`policy::AUTHORITY_POLICY_CAPABILITY` is `flaggo.authority.policy/v1`.
+`policy::AUTHORITY_POLICY_CAPABILITY` is `flaggo.authority.policy/v2`.
 Adapters must use these public functions rather than reimplementing product rules:
 
 | API | Decision or validation |
@@ -32,25 +34,25 @@ Adapters must use these public functions rather than reimplementing product rule
 | `artifacts::validate_new_executable` | Candidate/version-zero shape, checked-rule alignment, digest and canonical stored expressions |
 | `artifacts::decode_persisted_artifacts` | Persisted contract binding, executable digest, checked DTO parsing/alignment and provenance decoding |
 | `policy::validate_publication`, `plan_bootstrap` | Validate publication; default then authored bootstrap; preserve learned activation on redeploy |
-| `policy::validate_admission`, `plan_admission`, `require_current` | Submission identity, immutable retry/conflict/lifecycle behavior and current-resource precondition |
+| `policy::validate_admission`, `plan_admission` | Exact submission identity and immutable retry/conflict/lifecycle behavior |
 | `policy::plan_activation` | Basic active-digest precondition and idempotent activation |
-| `policy::validate_candidate_activation`, `plan_candidate_activation` | Manual candidate/current/active-token checks and next lifecycle token |
-| `policy::validate_resolution`, `plan_resolution` | Automatic newest/current/ABA/rejection and already-resolved/yielded decisions |
+| `policy::validate_candidate_activation`, `plan_candidate_activation` | Manual binding, Candidate and active-token checks and next lifecycle token |
+| `policy::validate_resolution`, `plan_resolution` | Automatic newest-per-target, ABA, rejection and already-resolved/yielded decisions |
 | `policy::next_version`, `parse_state` | Lifecycle counter exhaustion and persisted state decoding |
 
 Validation functions can run before opening a transaction. Plans consume state
 read **inside the adapter's transaction/lock boundary**, not an earlier cached
 snapshot. `LifecycleSnapshot` contains state/version; `ResolutionSnapshot`
-also includes the admission timestamp, current contract, newest pending candidate
+also includes the admission timestamp, newest pending candidate on that version
 and active token. Newest ordering is documented on the snapshot and matches
-the discovery ordering below. `ResolutionPlan` specifies no-op, stale-resource
-supersession, rejection or activation; its `result` uses the actual committed
+the discovery ordering below. `ResolutionPlan` specifies no-op, rejection or
+activation; its `result` uses the actual committed
 superseded count. An unsuccessful activation/rejection CAS must roll back
 **all** earlier effects and return the shared yielded/conflict outcome.
 
 Adapters own transactions, fencing, CAS, uniqueness, persistence encodings,
 query execution/paging and cancellation/commit reconciliation. Supersession
-effects target admitted candidates of the full resource, use checked version
+effects target admitted candidates of the exact scoped version, use checked version
 increments and commit with activation/rejection. Shared helpers do not open a
 transaction or certify a caller's snapshot. SQLite calls them inside its existing
 immediate transactions; no remote transaction emulation is provided.
@@ -73,15 +75,15 @@ Lifecycle writes use immediate transactions:
 
 - Basic activation optionally fences the active digest; `activate_if_none`
   requires no active executable. Repeat activation is idempotent.
-- Manual candidate activation fences candidate state/version, current contract
+- Manual candidate activation fences candidate state/version, exact contract
   and active digest/version, then activates and supersedes admitted backlog.
-- Automatic discovery chooses one candidate per full contract resource, preferring the
-  current contract version, then newest admission and reference tie-breaks.
-  Resolution preserves `Activated`, `Rejected`, `Superseded`, `Yielded` and
+- Automatic discovery pages by `(resource_key, contract_digest)` and chooses
+  the newest admission within each target, with deterministic tie-breaks.
+  Resolution returns `Activated`, `Rejected`, `Yielded` or
   `AlreadyResolved` outcomes. Active lifecycle versions detect ABA changes.
   Rejection does not require the active token to remain unchanged.
 
-Superseding is scoped to admitted candidates for that full resource, not every
+Superseding is scoped to admitted candidates for that exact version, not every
 unadmitted candidate. Manual activation uses the maximum active/candidate version
 for its next token; automatic resolution preserves the reference's separate
 version rule. Failed transitions roll back deactivation and leave work pending.

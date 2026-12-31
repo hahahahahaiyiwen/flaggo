@@ -76,7 +76,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let result: Result<(), Box<dyn Error>> = async {
         authority.initialize().await?;
         let lifecycle = ContractLifecycle::new(authority.clone());
-        let mut worker = ActivationWorker::new(lifecycle.clone());
+        let security = Arc::new(flaggo_service_hosting::TrustedLocal);
+        let mut worker = ActivationWorker::new(lifecycle.clone(), Arc::new(flaggo_contract_service::CandidateActor {
+            principal: flaggo_service_hosting::Principal { subject: "activation-worker".into() },
+            security: security.clone(),
+        }));
         if let Err(error) = worker.run_once().await { scan_failed(&error); }
         let (worker_stop, worker_stopping) = tokio::sync::watch::channel(false);
         let worker = tokio::spawn(worker.run(interval, worker_stopping));
@@ -84,7 +88,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
             flaggo.operation.outcome = "success", server.address = %format!("http://{address}") }, "Contract Service started");
         let result: Result<(), Box<dyn Error>> = async {
             let (stop, requested) = tokio::sync::oneshot::channel::<()>();
-            let server = axum::serve(listener, router(lifecycle, Arc::new(flaggo_service_hosting::TrustedLocal)))
+            let server = axum::serve(listener, router(lifecycle, security))
                 .with_graceful_shutdown(async { let _ = requested.await; }).into_future();
             tokio::pin!(server);
             tokio::select! {

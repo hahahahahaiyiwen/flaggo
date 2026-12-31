@@ -63,6 +63,7 @@ pub async fn prepare_candidate(
         .await
         .unwrap();
     let submission = serde_json::from_value(json!({
+        "contractDigest": contract.contract_digest,
         "rules": proposal.rules,
         "provenance": {
             "workspaceId": lease.workspace_id(),
@@ -101,7 +102,7 @@ pub async fn c04_c10_admission_recovery(
     prepared.lease.release().await.unwrap();
     let resumed = prepared.submission;
     let (admitted, created) = independent
-        .submit(&resource, digest, resumed.clone())
+        .submit(&crate::Allow, &resource, digest, resumed.clone())
         .await
         .unwrap();
     assert!(created);
@@ -124,7 +125,7 @@ pub async fn c04_c10_admission_recovery(
     assert!(cycle.cycle.resumed);
     assert_eq!(cycle.cycle.cycle_id, resumed.provenance.cycle_id);
     let (retry, created) = service
-        .submit(&resource, digest, resumed.clone())
+        .submit(&crate::Allow, &resource, digest, resumed.clone())
         .await
         .unwrap();
     assert!(!created);
@@ -150,7 +151,10 @@ pub async fn c04_c10_admission_recovery(
         )
         .await
         .unwrap();
-    let (closed_retry, created) = service.submit(&resource, digest, resumed).await.unwrap();
+    let (closed_retry, created) = service
+        .submit(&crate::Allow, &resource, digest, resumed)
+        .await
+        .unwrap();
     assert!(!created);
     assert_eq!(closed_retry.executable_digest, retry.executable_digest);
     replacement.release().await.unwrap();

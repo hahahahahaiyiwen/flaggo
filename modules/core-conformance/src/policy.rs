@@ -12,7 +12,7 @@ use flaggo_executable_store::{
 use flaggo_expression::{ExecutableCompiler, ExpressionCompiler};
 use serde_json::json;
 
-pub const POLICY_FIXTURE_REVISION: &str = "flaggo.authority-policy-conformance/v1";
+pub const POLICY_FIXTURE_REVISION: &str = "flaggo.authority-policy-conformance/v2";
 
 fn artifacts_fixture() -> (AcceptedContractVersion, StoredExecutable, StoredExecutable) {
     let contract = crate::contract();
@@ -153,7 +153,6 @@ pub fn c03_c05_policy() {
         &manual,
         &version.contract_digest,
         candidate,
-        Some(&version.contract_digest),
         Some(&token),
     )
     .unwrap();
@@ -166,24 +165,12 @@ pub fn c03_c05_policy() {
         ..token.clone()
     };
     assert!(matches!(
-        policy::plan_candidate_activation(
-            &manual,
-            &version.contract_digest,
-            candidate,
-            Some(&version.contract_digest),
-            Some(&aba)
-        ),
+        policy::plan_candidate_activation(&manual, &version.contract_digest, candidate, Some(&aba)),
         Err(ExecutableStoreError::ActivationConflict { .. })
     ));
     assert!(matches!(
-        policy::plan_candidate_activation(
-            &manual,
-            &version.contract_digest,
-            candidate,
-            Some("replacement"),
-            Some(&token)
-        ),
-        Err(ExecutableStoreError::CurrentContractConflict { .. })
+        policy::plan_candidate_activation(&manual, "different-contract", candidate, Some(&token)),
+        Err(ExecutableStoreError::ContractMismatch { .. })
     ));
 
     let mut command = AnalysisCandidateResolutionCommand {
@@ -195,7 +182,6 @@ pub fn c03_c05_policy() {
     let mut snapshot = ResolutionSnapshot {
         candidate,
         created_at: admission.created_at,
-        current_contract: Some(&version.contract_digest),
         newest_candidate: Some(&authored.executable_digest),
         active: Some(&token),
     };
@@ -222,11 +208,7 @@ pub fn c03_c05_policy() {
         policy::plan_resolution(&command, &snapshot).unwrap(),
         ResolutionPlan::Yielded
     );
-    snapshot.current_contract = Some("replacement");
-    assert_eq!(
-        policy::plan_resolution(&command, &snapshot).unwrap(),
-        ResolutionPlan::SupersedeStale { state_version: 8 }
-    );
+    snapshot.newest_candidate = Some(&authored.executable_digest);
     snapshot.created_at += chrono::Duration::seconds(1);
     assert_eq!(
         policy::plan_resolution(&command, &snapshot).unwrap(),
@@ -374,9 +356,10 @@ pub async fn c05_adapter_policy_parity(fixture: &impl crate::AuthorityFixture) {
         let value = if cycle == "reject" { 400 } else { 450 };
         service
             .submit(
+                &crate::Allow,
                 &resource,
                 &version.contract_digest,
-                crate::candidate(cycle, value),
+                crate::candidate(&version.contract_digest, cycle, value),
             )
             .await
             .unwrap();
@@ -405,7 +388,6 @@ pub async fn c05_adapter_policy_parity(fixture: &impl crate::AuthorityFixture) {
                     state_version: selected.state_version,
                 },
                 created_at: command.admission.created_at,
-                current_contract: Some(&version.contract_digest),
                 newest_candidate: Some(&selected.executable_digest),
                 active: command.expected_active_executable.as_ref(),
             },
@@ -413,7 +395,7 @@ pub async fn c05_adapter_policy_parity(fixture: &impl crate::AuthorityFixture) {
         .unwrap();
         let actual = fixture
             .independent_client()
-            .resolve(&command)
+            .resolve(&crate::Allow, &command)
             .await
             .unwrap();
         assert_eq!(
@@ -427,7 +409,7 @@ pub async fn c05_adapter_policy_parity(fixture: &impl crate::AuthorityFixture) {
             .unwrap();
         let retry = fixture
             .independent_client()
-            .resolve(&command)
+            .resolve(&crate::Allow, &command)
             .await
             .unwrap();
         assert_eq!(
@@ -443,9 +425,10 @@ pub async fn c05_adapter_policy_parity(fixture: &impl crate::AuthorityFixture) {
     }
     let candidate = service
         .submit(
+            &crate::Allow,
             &resource,
             &version.contract_digest,
-            crate::candidate("manual", 480),
+            crate::candidate(&version.contract_digest, "manual", 480),
         )
         .await
         .unwrap()
@@ -472,13 +455,12 @@ pub async fn c05_adapter_policy_parity(fixture: &impl crate::AuthorityFixture) {
             state: State::Candidate,
             state_version: 0,
         },
-        Some(&version.contract_digest),
         Some(&command.expected_active_executable),
     )
     .unwrap();
     let actual = fixture
         .independent_client()
-        .activate_candidate(&command)
+        .activate_candidate(&crate::Allow, &command)
         .await
         .unwrap();
     assert_eq!(actual.executable_digest, candidate.executable_digest);

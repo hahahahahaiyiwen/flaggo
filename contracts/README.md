@@ -31,9 +31,9 @@ The [target OpenAPI](openapi/flaggo-management-v5.yaml),
 [management models](schemas/management-models-v5.schema.json) and
 [golden exchanges](fixtures/management-v5/) specify the management part of
 [application-level analysis](../docs/design/architecture/APPLICATION_ANALYSIS.md).
-Contract Service implements decision deployment, owner intent and version
-discovery on v5 only. The TypeScript SDK uses these operations. Candidate
-lifecycle (#115), worker clients and examples still need their coordinated
+Contract Service implements decision deployment, owner intent, version
+discovery and exact-version Candidate operations on v5 only. The TypeScript
+SDK uses v5 management. Worker clients and examples still need their coordinated
 cutover. This is not yet a complete release:
 the v4 clients cannot use this service. Runtime stays on v4.
 

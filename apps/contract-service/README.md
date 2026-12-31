@@ -10,7 +10,7 @@ runtime authority through activation.
 The reusable implementation lives in
 [`flaggo-contract-application`](../../modules/contract-application/README.md).
 This app composes its router and worker with `SqliteContractAuthority`, which
-publishes accepted-ready state and admits current Candidates transactionally.
+publishes accepted-ready state and admits exact-version Candidates transactionally.
 
 The canonical cross-app lifecycle is documented in
 [Application boundaries and lifecycle](../../docs/design/architecture/APP_BOUNDARIES.md).
@@ -24,7 +24,7 @@ The canonical cross-app lifecycle is documented in
 - Generate and activate the required default executable before reporting a
   version ready.
 - Generate deterministic authored executables.
-- Validate analysis Candidates against their exact current accepted contract.
+- Validate analysis Candidates against their exact accepted contract.
 - Persist inactive Candidate artifacts and durable workspace-cycle provenance
   idempotently.
 - Atomically activate one executable for each contract digest.
@@ -42,17 +42,16 @@ Contract Service does not:
 - schedule or perform asynchronous evidence analysis; or
 - allow a candidate producer to write activation state directly.
 
-Candidate lifecycle is still awaiting #115. Async Analysis submits immutable Candidate rules and trusted cycle provenance
-through Contract Service. Contract Service derives contract identity from the
-route, recompiles the rules, rejects stale current digests, and persists only
-`Candidate` lifecycle state. Candidate activation is a separate Contract
-Service operation and is not part of this boundary.
+Submit nonempty rules, `contractDigest` and original sealed provenance to the
+matching version route. The service compiles against that accepted version,
+even if another version is newer. Admission creates an inactive Candidate (201).
+An identical retry returns the original receipt with current lifecycle (200).
+Rebinding the same application/workspace/cycle or changing its rules, attempt
+or manifest conflicts (409). An unknown scoped version returns 404.
 
-Submit rules and original sealed provenance against the contract digest read
-at analysis start. Contract Service validates the rules, then checks the current
-digest in the same transaction as admission. A stale digest returns 409, even
-on retry. An identical current retry returns the existing admission (200);
-a new admission returns 201. Workspace coordination belongs to Async Analysis.
+The submitting actor and the manual or worker activation actor need independent
+permissions. A denied activation leaves the Candidate pending. Activity,
+objectives and workspace leases are not Contract Service write conditions.
 
 ## Interfaces
 
@@ -154,7 +153,7 @@ the database and initializes both existing schemas without resetting state.
 `FLAGGO_CONTRACT_ACTIVATION_POLL_INTERVAL_MS` defaults to 5000; blank uses the
 default, otherwise it must be a positive, unsigned decimal integer within the
 TimeSpan/platform timer range. The worker scans once before serving, then
-processes at most 100 contract names per paced scan. Scan/candidate failures
+processes at most 100 exact targets per paced scan. Scan/candidate failures
 are logged; an individual failure does not stop other candidates.
 
 Automatic activation deliberately uses **validated interoperability**, not
@@ -166,7 +165,8 @@ Valid .NET-produced protobuf can differ from Rust compilation bytes; it is
 neither rejected for that difference nor rewritten. This is an approved
 deviation from the .NET worker's byte-equality check, not a claim that the
 unchanged .NET worker will automatically activate Rust-produced artifacts.
-Atomic store resolution still enforces currentness and lifecycle fences.
+Atomic resolution enforces exact acceptance, activation permission and lifecycle
+fences. Rejection and supersession never cross contract digests.
 
 The shared Rust hosting module supplies bounded strict JSON, Problem Details,
 route normalization, correlation/W3C context and HTTP duration metrics.

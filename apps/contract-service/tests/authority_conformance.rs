@@ -94,6 +94,7 @@ async fn legacy_fixture(fixture: &Fixture) -> flaggo_contract::ContractResourceI
     let version = lifecycle.deploy(&resource, &contract).await.unwrap().0;
     let submission: AnalysisCandidateSubmission = strict_json::deserialize(
         &serde_json::to_vec(&serde_json::json!({
+            "contractDigest": version.contract_digest,
             "rules": [{"name": "learned", "when": {"expression": "true"}, "return": {"value": 400}}],
             "provenance": {
                 "workspaceId": format!("sha256:{}", "a".repeat(64)),
@@ -103,7 +104,12 @@ async fn legacy_fixture(fixture: &Fixture) -> flaggo_contract::ContractResourceI
         })).unwrap(),
     ).unwrap();
     lifecycle
-        .submit(&resource, &version.contract_digest, submission)
+        .submit(
+            &flaggo_core_conformance::Allow,
+            &resource,
+            &version.contract_digest,
+            submission,
+        )
         .await
         .unwrap();
     sqlx::raw_sql(
@@ -270,6 +276,13 @@ async fn admission_conforms_across_independent_clients() {
 async fn shared_policy_matches_committed_adapter_outcomes() {
     let fixture = Fixture::new().await;
     flaggo_core_conformance::policy::c05_adapter_policy_parity(&fixture).await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn exact_target_selection_and_resolution_conform() {
+    let fixture = Fixture::new().await;
+    flaggo_core_conformance::c05_exact_targets(&fixture).await;
     fixture.close().await;
 }
 

@@ -93,8 +93,8 @@ Checks performed in an API process before a later write are insufficient.
 | Operation | Preconditions and indivisible durable outcome | Retry/race outcome |
 | --- | --- | --- |
 | Publish accepted-ready contract | Authorized resource identity; validated immutable contract/default/optional compilable authored artifact; reserve ownership, persist version/artifacts, establish bootstrap activation if absent and publish management current coherently | Identical version preserves acceptance identity and never resets an already active learned executable; concurrent versions have a serializable publication order |
-| Admit analysis candidate | Exact accepted/current contract and sealed proposal identity; atomically verify currentness and operation identity, insert immutable artifact and admission provenance | Same identity/content returns recorded admission; different content under that identity conflicts without an orphan artifact |
-| Activate candidate | Expected candidate state/version, expected active token, still-current contract and applicable learning policy; atomically replace active state and resolve/supersede admissions | At most one competing transition wins; stale tokens conflict/no-op as specified; failed validation/write preserves prior activation |
+| Admit analysis candidate | Submission permission, exact accepted target and sealed proposal identity; atomically verify binding and operation identity, insert immutable artifact and admission provenance | Same identity/content returns recorded admission; different content under that identity conflicts without an orphan artifact |
+| Activate candidate | Activation permission, exact accepted target, expected candidate state/version and active token; atomically replace active state and resolve siblings only on that target | At most one competing transition wins; stale tokens conflict/no-op as specified; failed validation/write preserves prior activation |
 | Read runtime authority | Exact authorized name/digest, accepted-ready contract and one committed active identity; verify immutable artifact integrity | Complete old or new activation for overlapping requests, never torn or missing authority caused by replacement |
 
 Default generation and authored compilation remain shared product behavior.
@@ -113,9 +113,9 @@ again, as today; a delayed retry is not silently treated as a protected
 require an explicit contract change. Runtime still uses exact digests.
 
 SQLite publishes an accepted-ready version in one transaction. Admission
-takes a write transaction before reading the current digest and holds it
-through retry lookup and artifact insertion. Activation checks currentness
-and lifecycle tokens in its own transaction.
+takes a write transaction before checking permission and exact acceptance and
+holds it through retry lookup and artifact insertion. Activation checks its
+own actor, exact version and lifecycle tokens in a separate transaction.
 
 ### Activation read guarantee
 
@@ -178,9 +178,8 @@ outcome and reconcile using durable identity/state; never report rollback just
 because the caller stopped waiting. If commit is known to have succeeded,
 return/recover that receipt. Conflicting identities are not transient failures.
 Candidate reconciliation is read-only and still authorized; it does not
-reactivate superseded work. Existing v3 submissions check currentness before
-duplicate lookup; changing that response ordering requires explicit coverage.
-The current admission key is workspace/cycle, but equality also checks the
+reactivate superseded work. Management v5 does not consult the current pointer.
+The admission key is application scope/workspace/cycle, but equality also checks the
 original attempt, contract name/digest, executable digest and manifest digest.
 Do not silently weaken those checks while extracting a portable retry port.
 

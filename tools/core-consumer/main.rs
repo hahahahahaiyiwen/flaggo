@@ -6,6 +6,10 @@ use flaggo_decision::{
 };
 use flaggo_expression::ExecutableCompiler;
 use flaggo_contract::ContractResourceId;
+use flaggo_executable_store::{
+    AnalysisCandidateAdmission, AnalysisCandidateResolutionCommand, AuthorityResult,
+    CandidateActivationCommand, CandidateAuthorizer, ContractAuthority, StoredExecutable,
+};
 
 #[derive(Clone)]
 struct Source {
@@ -39,7 +43,7 @@ async fn main() {
     let contract = flaggo_core_conformance::contract();
     let resource = ContractResourceId::try_from(&contract).unwrap();
     let digest = flaggo_contract::digests::contract_digest(&contract, Some(&flaggo_expression::ExpressionCompiler::default())).unwrap();
-    assert_eq!(digest, "sha256:7394e6ec3d9eee8d559c4e5b44b15fb5ab7827e5307d5877f369ba0c9ded8098");
+    assert_eq!(digest, "sha256:d77bb21738f73840a5e45635468a361287b2b1b0abe4d975f311de23192131cf");
     let compiled = ExecutableCompiler::default().compile(&contract, &flaggo_contract::DecisionExecutable {
         contract_digest: digest.clone(), kind: "rules".into(), rules: vec![],
     }).unwrap();
@@ -61,8 +65,25 @@ async fn main() {
     assert_eq!(security.admit_authorized_otlp(&principal, &[resource.scope.clone()]).await, Ok(flaggo_service_hosting::RequestAdmission::Accepted));
     let _router = flaggo_decision_http::router(source.clone(), source.clone(), security);
     // Compile the management composition without linking any local application or SQLite adapter.
-    let _management = |authority: Arc<dyn flaggo_executable_store::ContractAuthority>| {
+    let _management = |authority: Arc<dyn ContractAuthority>| {
         flaggo_contract_application::router(flaggo_contract_application::ContractLifecycle::new(authority), Arc::new(flaggo_service_hosting::TrustedLocal))
+    };
+    // Type-check the v5 write and paging contracts without running a storage adapter.
+    let _sealed_target = |submission: flaggo_contract::AnalysisCandidateSubmission| submission.contract_digest;
+    let _candidate_writes = async |
+        authority: &dyn ContractAuthority,
+        actor: &dyn CandidateAuthorizer,
+        executable: &StoredExecutable,
+        admission: &AnalysisCandidateAdmission,
+        activation: &CandidateActivationCommand,
+        resolution: &AnalysisCandidateResolutionCommand,
+    | -> AuthorityResult<()> {
+        authority.admit_candidate(actor, executable, admission).await?;
+        authority.activate_candidate(actor, activation).await?;
+        let page = authority.list_pending(1, None).await?;
+        authority.list_pending(1, page.next_cursor.as_deref()).await?;
+        authority.resolve(actor, resolution).await?;
+        Ok(())
     };
     let _workspace_contract = |lease: Arc<dyn flaggo_analysis_workspace::WorkspaceLease>| {
         lease.workspace_id().to_owned()
@@ -104,5 +125,9 @@ async fn main() {
     flaggo_core_conformance::runtime::assert_exact_decision(&runtime, &resource, &digest, &expected).await;
     let decision = runtime.decide(&resource, &digest, &input, None).await.unwrap();
     assert_eq!(serde_json::to_value(&decision).unwrap()["result"], 500);
-    println!("Pinned core digest/evaluation, projection policy, default single/batch admission and retention-independent HTTP composition passed (no SQLite).");
+    println!("{}", serde_json::json!({
+        "authorityPolicy": flaggo_executable_store::policy::AUTHORITY_POLICY_CAPABILITY,
+        "policyFixtures": flaggo_core_conformance::policy::POLICY_FIXTURE_REVISION,
+        "conformanceFixtures": flaggo_core_conformance::FIXTURE_REVISION,
+    }));
 }

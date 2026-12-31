@@ -13,7 +13,7 @@ identities, canonicalization rules, and semantic invariants belong to
 transitions belong to
 [Decision contract lifecycle](../contracts/LIFECYCLE.md), and the Management
 API v5 OpenAPI document is the wire-level authority for decisions, intent and
-discovery. Candidate lifecycle below describes the implementation before #115.
+discovery and exact-version Candidate operations.
 
 The Contract Service app boundary and its relationship to every other app are
 canonical in
@@ -252,7 +252,7 @@ infer contract compatibility across digests.
 | --- | --- |
 | Contract Store | Persist and read immutable accepted versions by scope, name, and digest |
 | Executable Store | Persist immutable generated executables and provenance; atomically manage scoped Candidate, Active, and Inactive lifecycle state |
-| Management current pointer | Select the version returned by the name-level management read and eligible for new evidence-based analysis |
+| Management current pointer | Select the version returned by the name-level management read only |
 | Generation capability | Produce default and authored candidates without granting runtime authority |
 | Candidate ingress and activation worker | Receive validated evidence-generated Candidates and provenance from Async Analysis, then resolve eligible Candidates without granting the producer activation authority |
 
@@ -281,7 +281,7 @@ same candidate-validation and activation boundary.
 ### Evidence-generated executable
 
 Async Analysis owns interval scheduling, evidence selection, correlation, and
-evidence-based generation. It reads exact current contracts through a Contract
+evidence-based generation. It reads exact accepted contracts through a Contract
 Service boundary and may return an immutable candidate plus provenance, but it
 cannot write runtime authority. Candidate submission validates and persists the
 immutable executable as `candidate`; it does not activate it.
@@ -292,14 +292,12 @@ with saved datasets and query times. Evidence queries are live; neither
 `evidenceCutoff` nor `evidenceWatermark` is accepted, and admission does not
 assert a cycle-wide frozen evidence boundary. A retry must preserve the
 workspace/cycle/attempt identities, contract and executable digests, and
-manifest digest; changing any of these conflicts with the original admission.
+manifest digest. Within one application, a workspace/cycle identifies one
+admission across decision names. The sealed `contractDigest` must match the
+route and belong to the named resource. Recompile only against that version.
 
-Executable Store schema v5 removes the snapshot columns from admissions.
-Initialization transactionally migrates v4 admission rows and rebuilds their
-indexes while preserving executable content, lifecycle state, timestamps, and
-existing provenance JSON. Legacy snapshot fields in that JSON remain historical
-truth only, not required inputs for new admissions or retries. Other unsupported
-schema versions are rejected rather than implicitly upgraded.
+Executable Store schema v6 stores scoped admission keys. Admission serializes
+application-wide retry lookup and insertion within one write transaction.
 
 An internal hosted worker runs
 one bounded scan during service startup, then waits
@@ -307,10 +305,11 @@ one bounded scan during service startup, then waits
 default is 5000 ms. No activation policy is declared on a decision.
 
 Discovery includes only executables with durable Async Analysis admission
-provenance. For each contract, the current digest is preferred and the newest
-pending admission is selected. A successful activation makes older pending
-Candidates inactive. Stale, invalid, and policy-ineligible Candidates also
-become inactive; retryable infrastructure failures remain `candidate`.
+provenance. Page by scoped resource and digest, selecting the newest pending
+admission for each. Activation or rejection resolves siblings only for that
+exact target. Denial, retryable failures, newer deployments, objective changes
+and dormancy leave pending work intact. The worker uses its own activation
+permission; it does not impersonate the submitting actor.
 An exact admission retry returns the original admission and its current
 lifecycle even if the worker already resolved it; the retry never reopens or
 mutates that executable.
@@ -320,7 +319,7 @@ Auto-activation is a Contract Service transition:
 ```text
 admitted Candidate
   -> immutable contract and executable validation
-  -> current pointer + Candidate version + active version compare
+  -> activation permission + accepted target + Candidate and active token checks
   -> atomic lifecycle replacement or yield
 ```
 
@@ -336,9 +335,8 @@ The Contract Service must preserve these ordering guarantees:
 - a ready response is impossible before default activation succeeds;
 - current-version movement occurs only after the new digest is ready;
 - accepting a new digest does not change older digest activations;
-- a superseded learning run cannot activate after the current contract changes;
-- current-pointer comparison and executable lifecycle updates occur in one
-  non-deferred SQLite transaction;
+- admission and activation each check operation permission and exact acceptance
+  in their own non-deferred SQLite write transaction;
 - Candidate and active-executable lifecycle versions prevent ABA and stale
   scan snapshots from changing authority;
 - concurrent Contract Service workers need no leader: one conditional

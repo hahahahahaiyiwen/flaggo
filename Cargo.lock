@@ -774,6 +774,7 @@ dependencies = [
 name = "flaggo-contract-application"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "chrono",
  "flaggo-contract",

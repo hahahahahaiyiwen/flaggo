@@ -40,7 +40,15 @@ def main():
     (output / "src").mkdir()
     shutil.copyfile(Path(__file__).with_name("main.rs"), output / "src" / "main.rs")
     run("cargo", "generate-lockfile", cwd=output)
-    run("cargo", "run", "--locked", "--quiet", cwd=output)
+    authority = json.loads(subprocess.check_output(
+        ["cargo", "run", "--locked", "--quiet"], cwd=output, text=True
+    ))
+    if authority != {
+        "authorityPolicy": "flaggo.authority.policy/v2",
+        "policyFixtures": "flaggo.authority-policy-conformance/v2",
+        "conformanceFixtures": "flaggo.authority-conformance/v4",
+    }:
+        raise RuntimeError(f"Pinned revision does not match the exact-target authority profile: {authority}")
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=output, text=True
     ))
@@ -59,14 +67,12 @@ def main():
         "repository": args.repository, "revision": args.revision,
         "scope": "local-git-consumer" if args.repository.startswith("file:") else "remote-git-consumer",
         "result": "passed", "productPackages": sorted(item["name"] for item in products),
-        "wire": "v4", "authorityCapability": "flaggo.authority/v4",
-        "authorityPolicy": "flaggo.authority.policy/v1",
-        "policyFixtures": "flaggo.authority-policy-conformance/v1",
+        "wire": "v4", "managementWire": "v5", "authorityCapability": "flaggo.authority/v5",
+        **authority,
         "securityCapability": "flaggo.security.resource/v1",
         "evidenceProfile": "flaggo.telemetry.sqlite/v1",
         "projectionCapability": "flaggo.evidence.projection/v4",
         "evidencePolicyFixtures": "flaggo.evidence-policy-conformance/v1",
-        "conformanceFixtures": "flaggo.authority-conformance/v3",
         "admissionFixtures": "flaggo.admission-conformance/v2",
         "canonicalFixtures": "flaggo.canonical-conformance/v1",
         "runtimeFixtures": "flaggo.runtime-conformance/v1",

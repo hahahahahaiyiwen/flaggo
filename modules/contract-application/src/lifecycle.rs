@@ -16,9 +16,8 @@ use flaggo_contract::{
 };
 use flaggo_contract_store::AcceptedContractVersion;
 use flaggo_executable_store::{
-    AnalysisCandidateAdmission, AuthorityError, CandidateActivationCommand, ContractAuthority,
-    ExecutableLifecycleState as LifecycleState, ExecutableLifecycleToken, ExecutableStoreError,
-    StoredExecutable,
+    AnalysisCandidateAdmission, CandidateActivationCommand, CandidateAuthorizer, ContractAuthority,
+    ExecutableLifecycleState as LifecycleState, ExecutableLifecycleToken, StoredExecutable,
 };
 use flaggo_expression::{ExecutableCompilation, ExecutableCompiler, ExpressionCompiler};
 use serde_json::json;
@@ -323,6 +322,7 @@ impl ContractLifecycle {
 
     pub async fn submit(
         &self,
+        actor: &dyn CandidateAuthorizer,
         resource: &ContractResourceId,
         digest: &str,
         submission: AnalysisCandidateSubmission,
@@ -331,6 +331,13 @@ impl ContractLifecycle {
         validate_resource(resource)?;
         self.observe("candidate.submit", name, Some(digest), async {
             validate_digest(digest)?;
+            validate_digest(&submission.contract_digest)?;
+            if submission.contract_digest != digest {
+                return Err(ServiceError::ResourceMismatch);
+            }
+            if submission.rules.is_empty() || submission.rules.iter().any(Option::is_none) {
+                return Err(ServiceError::InvalidArgument);
+            }
             let provenance = &submission.provenance;
             for text in [
                 &provenance.workspace_id,
@@ -374,14 +381,7 @@ impl ContractLifecycle {
                 analysis_manifest_digest: provenance.analysis_manifest_digest.clone(),
                 created_at: stored.created_at,
             };
-            let result = self
-                .authority
-                .admit_current(&stored, &admission)
-                .await.map_err(|error| match error {
-                    AuthorityError::Executable(ExecutableStoreError::CurrentContractConflict { contract_name, expected, actual }) =>
-                        ServiceError::Stale { name: contract_name, requested: expected, current: actual },
-                    other => other.into(),
-                })?;
+            let result = self.authority.admit_candidate(actor, &stored, &admission).await?;
             candidate_admitted(name, digest, &result.executable_digest);
             let response = CandidateResult { contract_name: name.into(), contract_digest: digest.into(),
                 executable_digest: result.executable_digest, lifecycle_state: state_name(result.lifecycle_state),
@@ -446,6 +446,7 @@ impl ContractLifecycle {
 
     pub async fn activate(
         &self,
+        actor: &dyn CandidateAuthorizer,
         resource: &ContractResourceId,
         digest: &str,
         candidate: &str,
@@ -473,16 +474,19 @@ impl ContractLifecycle {
             }
             let result = self
                 .authority
-                .activate_candidate(&CandidateActivationCommand {
-                    resource: resource.clone(),
-                    contract_digest: digest.into(),
-                    executable_digest: candidate.into(),
-                    expected_candidate_state_version: request.expected_candidate_state_version,
-                    expected_active_executable: ExecutableLifecycleToken {
-                        executable_digest: request.expected_active_executable_digest,
-                        state_version: request.expected_active_state_version,
+                .activate_candidate(
+                    actor,
+                    &CandidateActivationCommand {
+                        resource: resource.clone(),
+                        contract_digest: digest.into(),
+                        executable_digest: candidate.into(),
+                        expected_candidate_state_version: request.expected_candidate_state_version,
+                        expected_active_executable: ExecutableLifecycleToken {
+                            executable_digest: request.expected_active_executable_digest,
+                            state_version: request.expected_active_state_version,
+                        },
                     },
-                })
+                )
                 .await?;
             let active = self
                 .authority

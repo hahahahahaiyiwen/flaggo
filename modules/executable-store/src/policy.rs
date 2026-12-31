@@ -10,7 +10,7 @@ use crate::*;
 use AnalysisCandidateResolutionOutcome as Outcome;
 use ExecutableLifecycleState as State;
 
-pub const AUTHORITY_POLICY_CAPABILITY: &str = "flaggo.authority.policy/v1";
+pub const AUTHORITY_POLICY_CAPABILITY: &str = "flaggo.authority.policy/v2";
 type Result<T> = std::result::Result<T, ExecutableStoreError>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,8 +28,7 @@ pub struct CandidateActivationPlan {
 pub struct ResolutionSnapshot<'a> {
     pub candidate: LifecycleSnapshot,
     pub created_at: DateTime<FixedOffset>,
-    pub current_contract: Option<&'a str>,
-    /// Latest pending candidate for this resource/current contract, ordered by
+    /// Latest pending candidate for the exact accepted resource and digest, ordered by
     /// created_at, executable digest, workspace ID, cycle ID (all descending).
     pub newest_candidate: Option<&'a str>,
     pub active: Option<&'a ExecutableLifecycleToken>,
@@ -41,17 +40,12 @@ pub enum ResolutionPlan {
     AlreadyResolved {
         state_version: i64,
     },
-    /// Supersede pending admissions of this resource whose contract is not current.
-    SupersedeStale {
-        state_version: i64,
-    },
-    /// Reject the selected candidate, then supersede all other pending admissions
-    /// of the resource, including those for older contract versions.
+    /// Reject the selected candidate and supersede siblings on this version only.
     Reject {
         state_version: i64,
     },
     /// Deactivate the exact previous token, activate the selected candidate and
-    /// supersede all other pending admissions of the resource atomically.
+    /// supersede all other pending admissions of this version atomically.
     Activate {
         previous: Option<ExecutableLifecycleToken>,
         state_version: i64,
@@ -68,9 +62,6 @@ impl ResolutionPlan {
             Self::Yielded => (Outcome::Yielded, None, None),
             Self::AlreadyResolved { state_version } => {
                 (Outcome::AlreadyResolved, None, Some(*state_version))
-            }
-            Self::SupersedeStale { state_version } => {
-                (Outcome::Superseded, None, Some(*state_version))
             }
             Self::Reject { state_version } => (Outcome::Rejected, None, Some(*state_version)),
             Self::Activate {
@@ -169,7 +160,7 @@ pub fn validate_admission(
     Ok(())
 }
 
-/// `existing` is the admission for the resource/workspace/cycle key; `state`
+/// `existing` is the admission for the application scope/workspace/cycle key; `state`
 /// belongs to its executable, or to the proposed executable when no row exists.
 /// `None` means insert; `Some` is the immutable retry response.
 pub fn plan_admission(
@@ -201,21 +192,6 @@ pub fn plan_admission(
         });
     }
     Ok(None)
-}
-
-pub fn require_current(
-    resource: &flaggo_contract::ContractResourceId,
-    expected: &str,
-    current: Option<&str>,
-) -> Result<()> {
-    if current != Some(expected) {
-        return Err(ExecutableStoreError::CurrentContractConflict {
-            contract_name: resource.name.clone(),
-            expected: expected.into(),
-            actual: current.map(Into::into),
-        });
-    }
-    Ok(())
 }
 
 pub fn plan_activation(
@@ -277,7 +253,6 @@ pub fn plan_candidate_activation(
     command: &CandidateActivationCommand,
     selected_contract: &str,
     candidate: LifecycleSnapshot,
-    current: Option<&str>,
     active: Option<&ExecutableLifecycleToken>,
 ) -> Result<CandidateActivationPlan> {
     validate_candidate_activation(command)?;
@@ -291,7 +266,6 @@ pub fn plan_candidate_activation(
     {
         return Err(candidate_conflict(command, candidate));
     }
-    require_current(&command.resource, &command.contract_digest, current)?;
     if active != Some(&command.expected_active_executable) {
         return Err(activation_conflict(
             Some(&command.expected_active_executable.executable_digest),
@@ -357,11 +331,6 @@ pub fn plan_resolution(
         || snapshot.created_at != command.admission.created_at
     {
         return Ok(ResolutionPlan::Yielded);
-    }
-    if snapshot.current_contract != Some(command.admission.contract_digest.as_str()) {
-        return Ok(ResolutionPlan::SupersedeStale {
-            state_version: next_version(candidate.state_version)?,
-        });
     }
     if snapshot.newest_candidate != Some(command.admission.executable_digest.as_str()) {
         return Ok(ResolutionPlan::Yielded);

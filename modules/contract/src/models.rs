@@ -351,6 +351,7 @@ pub struct DecisionContractValidationResult {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AnalysisCandidateSubmission {
+    pub contract_digest: String,
     pub rules: Vec<Option<ExecutableRule>>,
     pub provenance: AnalysisCandidateProvenance,
 }

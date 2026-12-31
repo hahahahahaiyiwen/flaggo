@@ -13,6 +13,12 @@ compiles all three HTTP compositions and shared materialization/analysis/executi
 capabilities, and rejects SQLite, app composition roots or unpinned product
 dependencies. It never imports runnable apps or copies product implementation.
 
+The v5 authority check compiles the sealed submission, authorized Candidate
+writes and pending-page cursor against the pinned crates. The probe reports
+their exported authority policy and fixture revisions. `check.py` writes a
+passing `result.json` only if those revisions match the required profile.
+This checks the interface and portable policy, not a storage adapter.
+
 ```powershell
 python tools\core-consumer\check.py --repository https://github.com/hahahahahaiyiwen/flaggo.git --revision <full-commit> --output C:\temp\flaggo-consumer
 ```
