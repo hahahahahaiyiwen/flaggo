@@ -1,7 +1,6 @@
 use crate::JsonValue as Value;
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::fmt;
 
 fn optional_double<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
     Option::<crate::JsonNumber>::deserialize(deserializer)
@@ -18,8 +17,43 @@ fn serialize_optional_double<S: serde::Serializer>(
     value.serialize(serializer)
 }
 
-fn present_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+// Serde's derived struct decoder also accepts positional arrays. Use its field
+// decoder only after entering a map, without buffering or normalizing literals.
+macro_rules! object_only {
+    ($model:ident) => {
+        impl Serialize for $model {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                $model::serialize(self, serializer)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $model {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Object;
+                impl<'de> serde::de::Visitor<'de> for Object {
+                    type Value = $model;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str(concat!("a ", stringify!($model), " object"))
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        map: A,
+                    ) -> Result<$model, A::Error> {
+                        $model::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    }
+                }
+                deserializer.deserialize_map(Object)
+            }
+        }
+    };
 }
 
 fn non_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -39,25 +73,25 @@ pub struct AuthorityScope {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_string"
+        deserialize_with = "present"
     )]
     pub tenant: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_string"
+        deserialize_with = "present"
     )]
     pub application: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_string"
+        deserialize_with = "present"
     )]
     pub environment: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecisionContract {
     pub authority: AuthorityScope,
     pub name: String,
@@ -65,10 +99,35 @@ pub struct DecisionContract {
     pub expression_syntax: String,
     pub attributes: Vec<Option<ContractAttribute>>,
     pub result: ContractResult,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub authored_executable: Option<AuthoredExecutable>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub learning: Option<LearningDefinition>,
+}
+
+object_only!(DecisionContract);
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "IndexMap<String, Option<String>>")]
+pub struct ApplicationObjective {
+    pub declaration: Option<String>,
+}
+
+impl TryFrom<IndexMap<String, Option<String>>> for ApplicationObjective {
+    type Error = &'static str;
+
+    fn try_from(mut fields: IndexMap<String, Option<String>>) -> Result<Self, Self::Error> {
+        // A positional array such as [null] must never clear owner intent.
+        let declaration = fields
+            .shift_remove("declaration")
+            .ok_or("Missing objective declaration.")?;
+        if !fields.is_empty() {
+            return Err("Only declaration is allowed.");
+        }
+        Ok(Self { declaration })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,10 +211,12 @@ pub struct ValueSchema {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
 pub struct AuthoredExecutable {
     pub rules: Vec<Option<AuthoredRule>>,
 }
+
+object_only!(AuthoredExecutable);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -182,172 +243,6 @@ pub enum RuleReturn {
     Value(Value),
     #[serde(rename = "expression")]
     Expression(#[serde(deserialize_with = "non_empty")] String),
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LearningDefinition {
-    pub policy: LearningPolicy,
-    pub evidence: Vec<Option<EvidenceDefinition>>,
-    pub objective: LearningObjective,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LearningPolicy {
-    pub mode: String,
-    pub evaluate: LearningEvaluationPolicy,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LearningEvaluationPolicy {
-    pub interval: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EvidenceDefinition {
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub attribute: String,
-    pub correlate_by: Vec<Option<String>>,
-    pub source: EvidenceSource,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct EvidenceSource(pub EvidenceSourceKind);
-
-impl<'de> Deserialize<'de> for EvidenceSource {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct SourceVisitor;
-        impl<'de> serde::de::Visitor<'de> for SourceVisitor {
-            type Value = EvidenceSource;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("an evidence source with kind as its first member")
-            }
-
-            fn visit_newtype_struct<D: Deserializer<'de>>(
-                self,
-                deserializer: D,
-            ) -> Result<Self::Value, D::Error> {
-                deserializer.deserialize_map(self)
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                // Preserve the current .NET polymorphic discriminator ordering requirement.
-                if map.next_key::<String>()?.as_deref() != Some("kind") {
-                    return Err(serde::de::Error::custom(
-                        "evidence source requires kind first",
-                    ));
-                }
-                EvidenceSourceKind::deserialize(serde::de::value::MapAccessDeserializer::new(
-                    WithKind { first: true, map },
-                ))
-                .map(EvidenceSource)
-            }
-        }
-        deserializer.deserialize_newtype_struct("EvidenceSource", SourceVisitor)
-    }
-}
-
-// Replay only the discriminator key, preserving the original order of nested maps.
-struct WithKind<A> {
-    first: bool,
-    map: A,
-}
-
-impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for WithKind<A> {
-    type Error = A::Error;
-
-    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> Result<Option<K::Value>, Self::Error> {
-        if self.first {
-            self.first = false;
-            seed.deserialize(serde::de::value::StrDeserializer::new("kind"))
-                .map(Some)
-        } else {
-            self.map.next_key_seed(seed)
-        }
-    }
-
-    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: V,
-    ) -> Result<V::Value, Self::Error> {
-        self.map.next_value_seed(seed)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
-pub enum EvidenceSourceKind {
-    #[serde(rename = "metric", rename_all = "camelCase")]
-    Metric {
-        scope: String,
-        name: String,
-        correlation: IndexMap<String, Option<EvidenceCorrelationAttribute>>,
-        metric_kind: String,
-        unit: String,
-    },
-    #[serde(rename = "log")]
-    Log {
-        scope: String,
-        name: String,
-        correlation: IndexMap<String, Option<EvidenceCorrelationAttribute>>,
-    },
-    #[serde(rename = "span")]
-    Span {
-        scope: String,
-        name: String,
-        correlation: IndexMap<String, Option<EvidenceCorrelationAttribute>>,
-    },
-    #[serde(rename = "spanEvent", rename_all = "camelCase")]
-    SpanEvent {
-        scope: String,
-        name: String,
-        correlation: IndexMap<String, Option<EvidenceCorrelationAttribute>>,
-        span_name: String,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EvidenceCorrelationAttribute {
-    pub location: String,
-    pub attribute: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LearningObjective {
-    pub primary: PrimaryObjective,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub guardrails: Option<Vec<Option<Guardrail>>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PrimaryObjective {
-    pub evidence: String,
-    pub direction: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Guardrail {
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub expression: String,
 }
 
 fn rules_kind() -> String {
@@ -378,7 +273,7 @@ pub struct ExpressionWhen {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_string"
+        deserialize_with = "present"
     )]
     pub expression: Option<String>,
 }

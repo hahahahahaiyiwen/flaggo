@@ -46,8 +46,8 @@ Rust API deliberately preserves that observed behavior rather than introducing
 new cancellation points.
 
 Syntax-only canonicalization is deliberately distinct from executable profile
-validation: guardrails may reference opaque evidence names, unknown functions,
-lists, maps and message literals. The owned lexer and heap-backed grammar
+validation: canonical text alone does not establish that names, functions
+or literals are valid for a decision. The owned lexer and heap-backed grammar
 continuations leave standard macro names as ordinary calls, matching the
 reference's macro-disabled parser without rewriting source or invoking the
 upstream recursive parsers. Parser nesting is limited to 250 expression entries

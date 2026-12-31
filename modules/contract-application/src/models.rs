@@ -33,15 +33,18 @@ pub struct VersionList {
 }
 
 #[derive(Debug, Serialize)]
-pub struct CurrentCatalog {
-    pub contracts: Vec<CurrentCatalogEntry>,
+#[serde(rename_all = "camelCase")]
+pub struct ContractVersionCatalog {
+    pub versions: Vec<ContractVersionCatalogEntry>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CurrentCatalogEntry {
+pub struct ContractVersionCatalogEntry {
+    pub name: String,
     pub contract_digest: String,
-    pub contract: DecisionContract,
+    pub active_executable_digest: String,
 }
 
 #[derive(Debug, Serialize)]

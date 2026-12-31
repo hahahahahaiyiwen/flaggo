@@ -34,6 +34,8 @@ pub enum Operation {
     ActivateCandidate,
     Evaluate,
     ReadCatalog,
+    ReadObjective,
+    WriteObjective,
     IngestOtlp,
 }
 
@@ -223,7 +225,14 @@ async fn authorize_resource(
         )
         .map_err(|_| invalid_scope())?;
         let path = parts.uri.path();
-        let operation = if parts.method == Method::GET || parts.method == Method::HEAD {
+        let operation = if !parameters.contains_key("contractName") && path.ends_with("/objective")
+        {
+            match parts.method {
+                Method::GET | Method::HEAD => Operation::ReadObjective,
+                Method::PUT => Operation::WriteObjective,
+                _ => return Err(invalid_scope()),
+            }
+        } else if parts.method == Method::GET || parts.method == Method::HEAD {
             if parameters.contains_key("contractName") {
                 Operation::ReadContract
             } else {

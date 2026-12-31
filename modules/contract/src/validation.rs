@@ -2,13 +2,10 @@ use crate::digests::{ExpressionCanonicalizer, contract_digest};
 use crate::value_schema::{validate_schema, validate_value};
 use crate::{
     ContractError, DecisionContract, DecisionContractValidationResult, DecisionExecutable,
-    EvidenceSourceKind, JsonValue, RuleReturn, RuleWhen, RuntimeInput, ValidationIssue,
-    ValueSchema,
+    JsonValue, RuleReturn, RuleWhen, RuntimeInput, ValidationIssue, ValueSchema,
 };
-use indexmap::{IndexMap, IndexSet};
-use regex::Regex;
+use indexmap::IndexMap;
 use std::collections::HashSet;
-use std::sync::LazyLock;
 
 pub const MAXIMUM_ATTRIBUTES: usize = 128;
 pub const MAXIMUM_COLLECTION_SIZE: usize = 256;
@@ -17,7 +14,6 @@ pub const MAXIMUM_COLLECTION_SIZE: usize = 256;
 pub enum ExpressionPurpose {
     Predicate,
     Result,
-    Guardrail,
 }
 
 pub struct ExpressionValidation {
@@ -35,14 +31,13 @@ pub trait ContractExpressionValidator: ExpressionCanonicalizer {
         expected_result: &ValueSchema,
         purpose: ExpressionPurpose,
     ) -> ExpressionValidation;
-    fn validate_syntax(&self, expression: &str) -> ExpressionValidation;
 }
 
 pub fn is_decision_name(value: &str) -> bool {
     identifier(value, true)
 }
 
-/// Evidence bindings match the whole identifier, without the legacy final-LF exception.
+/// Management v5 and evidence bindings require a whole-string match.
 pub fn is_exact_identifier(value: &str) -> bool {
     value.len() <= 128 && !value.ends_with('\n') && is_decision_name(value)
 }
@@ -74,7 +69,7 @@ pub fn validate_contract(
         ("application", &contract.authority.application),
         ("environment", &contract.authority.environment),
     ] {
-        if !value.as_deref().is_some_and(is_decision_name) {
+        if !value.as_deref().is_some_and(is_exact_identifier) {
             error(
                 &mut issues,
                 "invalid-authority-identifier",
@@ -83,7 +78,7 @@ pub fn validate_contract(
             );
         }
     }
-    if !is_decision_name(&contract.name) {
+    if !is_exact_identifier(&contract.name) {
         error(
             &mut issues,
             "invalid-decision-name",
@@ -156,7 +151,6 @@ pub fn validate_contract(
         );
     }
     validate_authored(contract, &attributes, validator, &mut issues)?;
-    validate_learning(contract, &attributes, validator, &mut issues);
     let valid = !issues.iter().any(|issue| issue.severity == "error");
     Ok(DecisionContractValidationResult {
         status: if valid { "valid" } else { "invalid" }.into(),
@@ -424,367 +418,6 @@ fn validate_return(
         ),
     }
     Ok(())
-}
-
-static INTERVAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"\AP(?P<date>(?:\d+Y)?(?:\d+M)?(?:\d+W)?(?:\d+D)?)(?:T(?P<time>(?:\d+H)?(?:\d+M)?(?:\d+(?:\.\d+)?S)?))?\n?\z"
-).expect("constant duration expression is valid")
-});
-
-fn valid_interval(value: &str) -> bool {
-    // The reference regex classifies UTF-16 code units, not supplementary digits.
-    if value.chars().any(|value| value.len_utf16() != 1) {
-        return false;
-    }
-    let Some(groups) = INTERVAL.captures(value) else {
-        return false;
-    };
-    let date = groups
-        .name("date")
-        .expect("date group is always present")
-        .as_str();
-    let time = groups.name("time").map(|value| value.as_str());
-    (!date.is_empty() || time.is_some_and(|value| !value.is_empty()))
-        && time != Some("")
-        && value.bytes().any(|value| (b'1'..=b'9').contains(&value))
-}
-
-fn validate_learning(
-    contract: &DecisionContract,
-    attributes: &IndexMap<String, ValueSchema>,
-    validator: Option<&dyn ContractExpressionValidator>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let Some(learning) = &contract.learning else {
-        return;
-    };
-    if learning.policy.mode != "auto-activation" {
-        error(
-            issues,
-            "unsupported-learning-policy",
-            "/learning/policy/mode",
-            "The initial learning policy mode is auto-activation.",
-        );
-    }
-    if !valid_interval(&learning.policy.evaluate.interval) {
-        error(
-            issues,
-            "invalid-learning-interval",
-            "/learning/policy/evaluate/interval",
-            "The learning interval must be a positive ISO 8601 duration.",
-        );
-    }
-    if learning.evidence.is_empty() {
-        error(
-            issues,
-            "empty-evidence",
-            "/learning/evidence",
-            "A learning declaration must contain at least one evidence entry.",
-        );
-    }
-    let mut names = HashSet::new();
-    let mut sources = HashSet::new();
-    for (index, evidence) in learning.evidence.iter().enumerate() {
-        let path = format!("/learning/evidence/{index}");
-        let Some(evidence) = evidence else {
-            error(
-                issues,
-                "null-evidence",
-                &path,
-                "Evidence declarations must not be null.",
-            );
-            continue;
-        };
-        validate_member(&evidence.name, &format!("{path}/name"), issues);
-        if !names.insert(&evidence.name) {
-            error(
-                issues,
-                "duplicate-evidence",
-                &format!("{path}/name"),
-                format!("Evidence '{}' is declared more than once.", evidence.name),
-            );
-        }
-        if evidence.attribute.is_empty() || !attributes.contains_key(&evidence.attribute) {
-            error(
-                issues,
-                "unknown-evidence-attribute",
-                &format!("{path}/attribute"),
-                format!(
-                    "Evidence attribute '{}' is not declared.",
-                    evidence.attribute
-                ),
-            );
-        }
-        let mut correlations = IndexSet::new();
-        for (index, correlation) in evidence.correlate_by.iter().enumerate() {
-            let correlation_path = format!("{path}/correlateBy/{index}");
-            let Some(correlation) = correlation.as_deref().filter(|value| !value.is_empty()) else {
-                error(
-                    issues,
-                    "invalid-correlation-attribute",
-                    &correlation_path,
-                    "Correlation attribute names must not be null or empty.",
-                );
-                continue;
-            };
-            if !correlations.insert(correlation) {
-                error(
-                    issues,
-                    "duplicate-correlation-attribute",
-                    &correlation_path,
-                    format!("Correlation attribute '{correlation}' is repeated."),
-                );
-            }
-            if !attributes.contains_key(correlation) {
-                error(
-                    issues,
-                    "unknown-correlation-attribute",
-                    &correlation_path,
-                    format!("Correlation attribute '{correlation}' is not declared."),
-                );
-            }
-        }
-        let source = &evidence.source.0;
-        validate_source(source, &correlations, &format!("{path}/source"), issues);
-        if !sources.insert(source_identity(source)) {
-            error(
-                issues,
-                "duplicate-evidence-source",
-                &format!("{path}/source"),
-                "Each evidence entry in a contract must select a distinct OpenTelemetry source.",
-            );
-        }
-    }
-    if !names.contains(&learning.objective.primary.evidence) {
-        error(
-            issues,
-            "unknown-primary-evidence",
-            "/learning/objective/primary/evidence",
-            "The primary objective must reference declared evidence.",
-        );
-    }
-    if !matches!(
-        learning.objective.primary.direction.as_str(),
-        "minimize" | "maximize"
-    ) {
-        error(
-            issues,
-            "invalid-objective-direction",
-            "/learning/objective/primary/direction",
-            "Objective direction must be minimize or maximize.",
-        );
-    }
-    let mut names = HashSet::new();
-    for (index, guardrail) in learning
-        .objective
-        .guardrails
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .enumerate()
-    {
-        let path = format!("/learning/objective/guardrails/{index}");
-        let Some(guardrail) = guardrail else {
-            error(
-                issues,
-                "null-guardrail",
-                &path,
-                "Guardrails must not be null.",
-            );
-            continue;
-        };
-        validate_member(&guardrail.name, &format!("{path}/name"), issues);
-        if !names.insert(&guardrail.name) {
-            error(
-                issues,
-                "duplicate-guardrail",
-                &format!("{path}/name"),
-                format!("Guardrail '{}' is declared more than once.", guardrail.name),
-            );
-        }
-        if guardrail.expression.trim().is_empty() {
-            error(
-                issues,
-                "invalid-guardrail-expression",
-                &format!("{path}/expression"),
-                "Guardrail expression must not be empty.",
-            );
-        } else if let Some(validator) = validator {
-            let result = validator.validate_syntax(&guardrail.expression);
-            if !result.is_valid {
-                error(
-                    issues,
-                    "invalid-guardrail-expression",
-                    &format!("{path}/expression"),
-                    result
-                        .error
-                        .as_deref()
-                        .unwrap_or("Guardrail expression is invalid."),
-                );
-            }
-        }
-    }
-}
-
-fn validate_source(
-    source: &EvidenceSourceKind,
-    correlations: &IndexSet<&str>,
-    path: &str,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    use EvidenceSourceKind::*;
-    let (scope, name, mapping) = match source {
-        Metric {
-            scope,
-            name,
-            correlation,
-            ..
-        }
-        | Log {
-            scope,
-            name,
-            correlation,
-        }
-        | Span {
-            scope,
-            name,
-            correlation,
-        }
-        | SpanEvent {
-            scope,
-            name,
-            correlation,
-            ..
-        } => (scope, name, correlation),
-    };
-    validate_otel_name(
-        scope,
-        &format!("{path}/scope"),
-        "instrumentation scope",
-        issues,
-    );
-    validate_otel_name(name, &format!("{path}/name"), "signal", issues);
-    match source {
-        Metric {
-            metric_kind, unit, ..
-        } => {
-            if !matches!(
-                metric_kind.as_str(),
-                "gauge" | "sum" | "histogram" | "exponentialHistogram" | "summary"
-            ) {
-                error(
-                    issues,
-                    "invalid-metric-kind",
-                    &format!("{path}/metricKind"),
-                    "Metric source kind must be gauge, sum, histogram, exponentialHistogram, or summary.",
-                );
-            }
-            if unit.encode_utf16().count() > 128 {
-                error(
-                    issues,
-                    "invalid-metric-unit",
-                    &format!("{path}/unit"),
-                    "Metric source unit must contain at most 128 characters.",
-                );
-            }
-        }
-        SpanEvent { span_name, .. } => validate_otel_name(
-            span_name,
-            &format!("{path}/spanName"),
-            "parent span",
-            issues,
-        ),
-        _ => {}
-    }
-    for correlation in correlations {
-        if !mapping.contains_key(*correlation) {
-            error(
-                issues,
-                "missing-evidence-correlation",
-                &format!("{path}/correlation"),
-                format!("Evidence source does not map correlation attribute '{correlation}'."),
-            );
-        }
-    }
-    for (correlation, attribute) in mapping {
-        let path = format!("{path}/correlation/{}", escape_pointer(correlation));
-        if !correlations.contains(correlation.as_str()) {
-            error(
-                issues,
-                "unexpected-evidence-correlation",
-                &path,
-                format!("Evidence source maps undeclared correlation attribute '{correlation}'."),
-            );
-        }
-        let Some(attribute) = attribute else {
-            error(
-                issues,
-                "null-evidence-correlation",
-                &path,
-                "Evidence correlation mappings must not be null.",
-            );
-            continue;
-        };
-        if !matches!(
-            attribute.location.as_str(),
-            "resource" | "scope" | "signal" | "parentSpan"
-        ) {
-            error(
-                issues,
-                "invalid-evidence-correlation-location",
-                &format!("{path}/location"),
-                "Evidence correlation location must be resource, scope, signal, or parentSpan.",
-            );
-        } else if attribute.location == "parentSpan" && !matches!(source, SpanEvent { .. }) {
-            error(
-                issues,
-                "invalid-evidence-correlation-location",
-                &format!("{path}/location"),
-                "parentSpan correlation is valid only for a spanEvent source.",
-            );
-        }
-        validate_otel_name(
-            &attribute.attribute,
-            &format!("{path}/attribute"),
-            "correlation attribute",
-            issues,
-        );
-    }
-}
-
-fn source_identity(
-    source: &EvidenceSourceKind,
-) -> (&str, &str, Option<&str>, &str, Option<&str>, Option<&str>) {
-    use EvidenceSourceKind::*;
-    match source {
-        Metric {
-            scope,
-            name,
-            metric_kind,
-            unit,
-            ..
-        } => ("metric", scope, None, name, Some(metric_kind), Some(unit)),
-        Log { scope, name, .. } => ("log", scope, None, name, None, None),
-        Span { scope, name, .. } => ("span", scope, None, name, None, None),
-        SpanEvent {
-            scope,
-            name,
-            span_name,
-            ..
-        } => ("spanEvent", scope, Some(span_name), name, None, None),
-    }
-}
-
-fn validate_otel_name(value: &str, path: &str, subject: &str, issues: &mut Vec<ValidationIssue>) {
-    if !(1..=256).contains(&value.encode_utf16().count()) {
-        error(
-            issues,
-            "invalid-otel-name",
-            path,
-            format!("OpenTelemetry {subject} name must contain between 1 and 256 characters."),
-        );
-    }
 }
 
 fn validate_member(value: &str, path: &str, issues: &mut Vec<ValidationIssue>) {

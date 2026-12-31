@@ -324,6 +324,8 @@
         "inbox.retention",
         "materializer.catalog.refresh",
         "materializer.page",
+        "objective.read",
+        "objective.replace",
         "otlp.append"
       ],
       "description": "Bounded domain operation name used by operation metrics and spans."
@@ -747,7 +749,7 @@
       "scopes": [
         "flaggo.contract-service"
       ],
-      "purpose": "Read the cross-authority current-contract catalog.",
+      "purpose": "Discover accepted versions and active executable identities in one application scope.",
       "requiredAttributes": [
         "flaggo.operation.name",
         "flaggo.operation.outcome"
@@ -764,9 +766,34 @@
       ],
       "outcomes": [
         "failure",
+        "invalid",
         "success",
         "unavailable"
       ]
+    },
+    {
+      "name": "flaggo.objective.read",
+      "kind": "internal",
+      "scopes": ["flaggo.contract-service"],
+      "purpose": "Read owner intent or explicit absence without recording declaration text.",
+      "requiredAttributes": ["flaggo.operation.name", "flaggo.operation.outcome"],
+      "conditionalAttributes": [
+        { "name": "flaggo.failure.category", "when": "when-error" },
+        { "name": "flaggo.request.correlation_id", "when": "when-supplied" }
+      ],
+      "outcomes": ["failure", "success", "unavailable"]
+    },
+    {
+      "name": "flaggo.objective.replace",
+      "kind": "internal",
+      "scopes": ["flaggo.contract-service"],
+      "purpose": "Replace or clear owner intent without recording declaration text.",
+      "requiredAttributes": ["flaggo.operation.name", "flaggo.operation.outcome"],
+      "conditionalAttributes": [
+        { "name": "flaggo.failure.category", "when": "when-error" },
+        { "name": "flaggo.request.correlation_id", "when": "when-supplied" }
+      ],
+      "outcomes": ["failure", "invalid", "success", "unavailable"]
     },
     {
       "name": "flaggo.candidate.submit",

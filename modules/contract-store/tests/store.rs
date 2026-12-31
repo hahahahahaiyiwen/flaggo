@@ -58,6 +58,53 @@ fn resource() -> ContractResourceId {
 }
 
 #[tokio::test]
+async fn intent_and_all_accepted_versions_survive_reopening_without_a_current_pointer() {
+    let (directory, store, pool) = fixture().await;
+    store.initialize(None).await.unwrap();
+    let scope = resource().scope;
+    let intent = "  Improve success  ";
+    store
+        .replace_objective(&scope, Some(intent), None)
+        .await
+        .unwrap();
+    store.put(&version(1), None).await.unwrap();
+    store.put(&version(2), None).await.unwrap();
+    store.close().await;
+    pool.close().await;
+
+    let reopened = SqliteContractVersionStore::open(directory.path().join("state.db"), None)
+        .await
+        .unwrap();
+    reopened.initialize(None).await.unwrap();
+    assert_eq!(
+        reopened.objective(&scope, None).await.unwrap().as_deref(),
+        Some(intent)
+    );
+    assert_eq!(
+        reopened
+            .catalog(&scope, 2, None, None)
+            .await
+            .unwrap()
+            .versions
+            .len(),
+        2
+    );
+    assert!(
+        reopened
+            .get_current(&resource(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    reopened
+        .replace_objective(&scope, None, None)
+        .await
+        .unwrap();
+    assert_eq!(reopened.objective(&scope, None).await.unwrap(), None);
+    reopened.close().await;
+}
+
+#[tokio::test]
 async fn immutable_canonical_versions_persist_with_exact_timestamps_and_schema() {
     let (directory, store, pool) = fixture().await;
     assert!(!store.is_available(None).await.unwrap());
@@ -227,14 +274,62 @@ async fn history_cursor_matches_tied_timestamp_order_and_missing_selection_is_at
             .collect::<Vec<_>>(),
         expected
     );
+    let scope = resource().scope;
+    let page = store.catalog(&scope, 1, None, None).await.unwrap();
+    let cursor = page.next_cursor.as_deref().unwrap();
+    let rest = store.catalog(&scope, 2, Some(cursor), None).await.unwrap();
+    assert!(rest.next_cursor.is_none());
     assert_eq!(
-        store
-            .list_all_current(&resource().scope, None)
-            .await
-            .unwrap()
-            .len(),
-        1
+        page.versions
+            .iter()
+            .chain(&rest.versions)
+            .map(|v| &v.contract_digest)
+            .collect::<Vec<_>>(),
+        expected.iter().rev().collect::<Vec<_>>()
     );
+    let mut foreign = scope.clone();
+    foreign.environment = "other".into();
+    assert!(
+        store
+            .catalog(&foreign, 1, Some(cursor), None)
+            .await
+            .is_err()
+    );
+    store.close().await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn catalog_continues_within_a_name_then_crosses_to_the_next_name() {
+    let (_directory, store, pool) = fixture().await;
+    store.initialize(None).await.unwrap();
+    let scope = resource().scope;
+    let mut expected = Vec::new();
+    for name in ["alpha", "beta"] {
+        let mut digests = Vec::new();
+        for default in 1..=3 {
+            let mut item = version(default);
+            item.contract.name = name.into();
+            item.contract_digest =
+                digests::contract_digest(&item.contract, Some(&ExpressionCompiler::default()))
+                    .unwrap();
+            store.put(&item, None).await.unwrap();
+            digests.push(item.contract_digest);
+        }
+        digests.sort();
+        expected.extend(digests);
+    }
+
+    let mut cursor = None;
+    for chunk in expected.chunks(2) {
+        let page = store
+            .catalog(&scope, 2, cursor.as_deref(), None)
+            .await
+            .unwrap();
+        assert!(page.versions.iter().map(|v| &v.contract_digest).eq(chunk));
+        cursor = page.next_cursor;
+    }
+    assert!(cursor.is_none());
     store.close().await;
     pool.close().await;
 }
@@ -288,6 +383,40 @@ async fn concurrent_current_updates_serialize_without_snapshot_upgrade_failures(
                 second.contract_digest.as_str()
             ]
             .contains(&current.contract_digest.as_str())
+        );
+    }
+    store.close().await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn cancellation_during_writer_contention_preserves_owner_intent() {
+    let (_directory, store, pool) = fixture().await;
+    store.initialize(None).await.unwrap();
+    let scope = resource().scope;
+    store
+        .replace_objective(&scope, Some("original"), None)
+        .await
+        .unwrap();
+    for change in [Some("replacement"), None] {
+        let blocker = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let store = store.clone();
+            let scope = scope.clone();
+            let cancel = Arc::clone(&cancel);
+            tokio::spawn(async move { store.replace_objective(&scope, change, Some(cancel)).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        cancel.store(true, Ordering::Release);
+        blocker.rollback().await.unwrap();
+        assert!(matches!(
+            worker.await.unwrap(),
+            Err(ContractStoreError::Cancelled)
+        ));
+        assert_eq!(
+            store.objective(&scope, None).await.unwrap().as_deref(),
+            Some("original")
         );
     }
     store.close().await;

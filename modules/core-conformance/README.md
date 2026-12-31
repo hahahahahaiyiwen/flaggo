@@ -7,10 +7,10 @@ each scenario on fresh storage. The functions panic on conformance violations.
 
 | Entry point | Local coverage |
 | --- | --- |
-| `canonical::c01_canonical` | Canonical hashes, named collections, literal/rule order, scope identity, numeric boundaries and evaluator results |
+| `canonical::c01_canonical` | Management v5 digest vectors, named collections, literal/rule order, scope identity, numeric boundaries and evaluator results |
 | `runtime::c02_exact_runtime` | Exact version despite management-current changes, scope isolation, authority outage and persisted corruption with cached/fresh readers |
 | `c07_namespace` | Independent full-resource ownership, catalogs and pagination for the same name |
-| `c03_publication` | Same-version races, stable acceptance, active readiness and redeploy/current ordering |
+| `c03_publication` | Concurrent versions, stable acceptance, active readiness, redeploy/current ordering, independent owner intent and all-version paging |
 | `c03_atomic_failure` | Failure after staging exposes no contract/current/active/artifact or name reservation |
 | `c04_admission` | Independent-client idempotency, conflicting retry without orphan, stale retry/new admission rejection |
 | `c05_activation` | Competing fenced activation, acknowledged active read, learned executable survives redeploy |

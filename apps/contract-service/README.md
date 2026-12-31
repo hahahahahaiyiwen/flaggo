@@ -28,7 +28,8 @@ The canonical cross-app lifecycle is documented in
 - Persist inactive Candidate artifacts and durable workspace-cycle provenance
   idempotently.
 - Atomically activate one executable for each contract digest.
-- Publish the current contract catalog used by Evidence Materializer.
+- Store application owner intent independently of decision versions.
+- List all accepted versions in scope and the active executable for each.
 
 ## Boundaries
 
@@ -41,7 +42,7 @@ Contract Service does not:
 - schedule or perform asynchronous evidence analysis; or
 - allow a candidate producer to write activation state directly.
 
-Async Analysis submits immutable Candidate rules and trusted cycle provenance
+Candidate lifecycle is still awaiting #115. Async Analysis submits immutable Candidate rules and trusted cycle provenance
 through Contract Service. Contract Service derives contract identity from the
 route, recompiles the rules, rejects stale current digests, and persists only
 `Candidate` lifecycle state. Candidate activation is a separate Contract
@@ -55,19 +56,30 @@ a new admission returns 201. Workspace coordination belongs to Async Analysis.
 
 ## Interfaces
 
-The implemented HTTP surface is:
+Management paths are relative to
+`/v5/tenants/{tenant}/applications/{application}/environments/{environment}`.
 
 ```text
-POST /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/validate
-PUT  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}
-GET  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}
-GET  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions
-GET  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}
-POST /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contracts/{contractName}/versions/{contractDigest}/candidates
-GET  /v4/tenants/{tenant}/applications/{application}/environments/{environment}/decision-contract-catalog/current
-GET  /health/live
-GET  /health/ready
+GET  /objective
+PUT  /objective
+GET  /decision-contract-catalog
+POST /decision-contracts/{contractName}/validate
+PUT  /decision-contracts/{contractName}
+GET  /decision-contracts/{contractName}
+GET  /decision-contracts/{contractName}/versions
+GET  /decision-contracts/{contractName}/versions/{contractDigest}
+POST /decision-contracts/{contractName}/versions/{contractDigest}/candidates
 ```
+
+Health probes remain at `/health/live` and `/health/ready`. Decisions reject
+`learning`. An owner can set `{"declaration":"Reduce retries."}` or clear
+with `{"declaration":null}`. Read access does not grant replacement rights.
+Analysis owns the working objective. Neither setting nor clearing intent
+changes the current pointer, accepted versions or active executables.
+
+Follow `nextCursor` with `?limit=50&cursor=...` until null. The catalog is a
+live listing ordered by name then digest, including older versions. Use an
+exact GET for the definition, not the latest-by-name convenience endpoint.
 
 The shared router requires an independently injected authentication and
 authorization policy. The local binary explicitly selects `TrustedLocal`.
@@ -75,14 +87,14 @@ Declared authority is resource identity, never a credential. Route and body
 scope must agree. Missing/invalid credentials return 401, hidden resources 404,
 forbidden operations 403, and unavailable authority 503.
 
-V4 replaces v3 without aliases. Existing local databases require the explicit
-atomic migration described in [CORE_EXTRACTION](../../docs/design/architecture/CORE_EXTRACTION.md#implemented-breaking-wire-cutover).
+There is no v4 management alias or conversion for learning-bearing records.
+Use a clean local database for v5 integration. Runtime remains on v4.
 
 ## State and dependencies
 
 | Boundary | Access | Purpose |
 | --- | --- | --- |
-| Contract Store | Owner and writer | Immutable accepted versions and the management current-version pointer |
+| Contract Store | Owner and writer | Application intent, immutable accepted versions and the management current-version pointer |
 | Executable Store | Owner and writer | Immutable executables, provenance, lifecycle state, and atomic activation |
 | Domain modules | In-process | Contract validation, canonicalization, expression compilation, and lifecycle orchestration |
 
@@ -118,8 +130,8 @@ the same authoritative stores and preserves lifecycle concurrency invariants.
 
 From the repository root:
 
-The Rust host implements the same management routes, health checks, immutable
-acceptance, default/authored readiness, catalog ETag, pagination, Candidate
+The Rust host implements management routes, health checks, immutable
+acceptance, default/authored readiness, catalog pagination, Candidate
 admission, manual compare-and-swap activation, and paced automatic activation.
 All launchers use this host; the superseded .NET sources and build paths are removed.
 
@@ -163,8 +175,7 @@ events, `flaggo.contract.operations`, `flaggo.contract.operation.duration`,
 `flaggo.candidate.submissions` and `flaggo.activation.attempts`. Identifiers
 belong on spans/logs, never metric dimensions. Standard OTLP/HTTP configuration
 uses the existing observability adapter; no exporter is required for operation.
-Typed response projections retain raw literal number tokens and preserve the
-leading evidence-source `kind` discriminator without a production-wide
+Typed response projections retain raw literal number tokens without a production-wide
 `serde_json` map-order or arbitrary-precision feature. Shutdown drains requests and
 stops the worker before closing stores and flushing telemetry; Unix SIGTERM
 handling is implemented but has not been live-tested on Windows.
@@ -173,34 +184,19 @@ handling is implemented but has not been live-tested on Windows.
 
 ```powershell
 cargo test --locked -p flaggo-contract-service
-npm run test:tetris-full-loop
+cargo test --locked -p flaggo-core-conformance
 ```
 
-The opt-in live gate compares management behavior against actual unchanged
-.NET hosts from an explicit pinned historical checkout over both SQLite producers,
-checks idempotent admission, proves
-differing .NET checked artifacts activate without rewriting, and evaluates the
-activated artifacts in both runtimes. Comparison normalizes only mathematically
-identical safe integral JSON number spelling and native invalid-body parser
-diagnostic suffixes; statuses, Problem Details categories, identities, paging
-cursors, persisted timestamps, ETags and projections are retained. The normal
-tests also exercise real startup/restart and decoded OTLP exports.
-
-The separate `npm run test:tetris-full-loop` gate builds and runs the
-unchanged TypeScript clients against both Rust services and the existing
-ingestion/materialization/analysis processes without building or launching
-.NET. It verifies deterministic evidence analysis, independent draft review,
-HTTP Candidate admission, automatic activation, SDK/REST parity, and exact
-authority/provenance persistence after restart. See the
-[full-loop instructions](../../examples/tetris-integration/README.md#rust-full-loop-acceptance).
-The [combined migration acceptance command](../../tools/core-parity/README.md#opt-in-live-http-acceptance)
-integrates both live HTTP comparison gates with library/store checks and
-requires `--reference-root`; .NET is not a normal build or test prerequisite.
+These tests cover the [v5 exchanges](../../contracts/fixtures/management-v5/),
+SQLite persistence, startup and decoded OTLP exports. The historical .NET
+comparison and v4 Tetris clients do not qualify this boundary. The SDK,
+materializer and Analysis clients require coordinated cutover before running
+the full loop against this service.
 
 ## Related documents
 
 - [Contract clients and Contract Service](../../docs/design/architecture/CONTRACT_SERVICE.md)
 - [Decision authority](../../docs/design/architecture/AUTHORITY.md)
 - [Decision contract lifecycle](../../docs/design/contracts/LIFECYCLE.md)
-- [Management API v4](../../contracts/openapi/flaggo-management-v4.yaml)
+- [Management API v5](../../contracts/openapi/flaggo-management-v5.yaml)
 - [Internal service observability](../../docs/design/architecture/OBSERVABILITY.md)

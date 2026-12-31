@@ -149,18 +149,6 @@ impl ContractExpressionValidator for ExpressionCompiler {
             Err(error) => invalid(error.to_string()),
         }
     }
-
-    fn validate_syntax(&self, expression: &str) -> ExpressionValidation {
-        match self.canonicalize(expression) {
-            Ok(canonical) => ExpressionValidation {
-                is_valid: true,
-                canonical_expression: Some(canonical),
-                referenced_attributes: Default::default(),
-                error: None,
-            },
-            Err(error) => invalid(error),
-        }
-    }
 }
 
 fn invalid(error: String) -> ExpressionValidation {

@@ -1,4 +1,4 @@
-//! Semantic authority contract v4 for explicitly scoped v4 resources.
+//! Semantic authority for explicitly scoped resources.
 //! Mutations commit their preconditions and complete outcomes atomically.
 use async_trait::async_trait;
 use flaggo_contract::{ContractResourceId, ResourceScope};
@@ -51,10 +51,20 @@ pub trait ContractAuthority: Send + Sync {
         &self,
         resource: &ContractResourceId,
     ) -> AuthorityResult<Option<AcceptedContractVersion>>;
-    async fn list_current_contracts(
+    /// Owner intent only. Absence is distinct from any failed read.
+    async fn objective(&self, scope: &ResourceScope) -> AuthorityResult<Option<String>>;
+    async fn replace_objective(
         &self,
         scope: &ResourceScope,
-    ) -> AuthorityResult<Vec<AcceptedContractVersion>>;
+        declaration: Option<&str>,
+    ) -> AuthorityResult<()>;
+    /// All accepted versions ordered by (name, digest), with scope-bound continuation.
+    async fn catalog(
+        &self,
+        scope: &ResourceScope,
+        limit: i32,
+        cursor: Option<&str>,
+    ) -> AuthorityResult<ContractVersionPage>;
     async fn list_contract_versions(
         &self,
         resource: &ContractResourceId,

@@ -1,0 +1,27 @@
+{
+  "authority": { "tenant": "local", "application": "tetris", "environment": "integration" },
+  "name": "tetris.dropInterval",
+  "expression_syntax": "flaggo.cel/v1",
+  "attributes": [
+    { "name": "board_pressure", "schema": { "type": "number", "minimum": 0, "maximum": 1 } },
+    { "name": "current_level", "schema": { "type": "integer", "minimum": 0 } },
+    { "name": "recent_placement_time_ms", "schema": { "type": "number", "minimum": 0 } },
+    { "name": "recovery_failures", "schema": { "type": "integer", "minimum": 0 } },
+    { "name": "session_id", "schema": { "type": "string" } }
+  ],
+  "result": { "schema": { "type": "number", "minimum": 100, "maximum": 1000 }, "default": 500 },
+  "authoredExecutable": {
+    "rules": [
+      {
+        "name": "high-pressure",
+        "when": { "expression": "attributes.board_pressure >= 0.8" },
+        "return": { "value": 250 }
+      },
+      {
+        "name": "level-adjustment",
+        "when": { "expression": "attributes.current_level >= 10" },
+        "return": { "expression": "1000.0 - double(attributes.current_level) * 25.0" }
+      }
+    ]
+  }
+}

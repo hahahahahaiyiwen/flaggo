@@ -1,7 +1,6 @@
 use flaggo_contract::{
-    ContractError, EvidenceSource, JsonNumber, JsonValue, ValueSchema, strict_json, value_schema,
+    ContractError, JsonNumber, JsonValue, ValueSchema, strict_json, value_schema,
 };
-use serde::Deserialize;
 use serde_json::json;
 
 fn schema(value: serde_json::Value) -> ValueSchema {
@@ -130,76 +129,5 @@ fn unique_item_canonicalization_cannot_bypass_number_conversion() {
         let mut issues = Vec::new();
         value_schema::validate_value(&schema, &value, "/value", &mut issues).unwrap();
         assert_eq!(issues[0].code, "array-items-not-unique");
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Envelope {
-    #[allow(dead_code)]
-    sources: Vec<EvidenceSource>,
-    #[allow(dead_code)]
-    tail: bool,
-}
-
-#[test]
-fn missing_or_late_discriminators_have_a_distinct_typed_fault() {
-    for source in [
-        "{}",
-        r#"{"scope":"s","kind":"log"}"#,
-        r#"{"extra":true,"kind":"log"}"#,
-        r#"{"$type":"log","kind":"log"}"#,
-    ] {
-        assert!(matches!(
-            strict_json::deserialize::<EvidenceSource>(source.as_bytes()),
-            Err(ContractError::MissingTypeDiscriminator)
-        ));
-        let nested = format!("{{\"sources\":[{source}],\"tail\":true}}");
-        assert!(matches!(
-            strict_json::deserialize::<Envelope>(nested.as_bytes()),
-            Err(ContractError::MissingTypeDiscriminator)
-        ));
-    }
-    for source in [
-        r#"{"kind":"other"}"#,
-        r#"{"kind":null}"#,
-        r#"{"kind":1}"#,
-        r#"{"$id":"a","kind":"log"}"#,
-        r#"{"$ref":"a","kind":"log"}"#,
-        r#"{"$values":[],"kind":"log"}"#,
-        "[]",
-        "null",
-    ] {
-        assert!(
-            matches!(
-                strict_json::deserialize::<EvidenceSource>(source.as_bytes()),
-                Err(ContractError::Json(_))
-            ),
-            "{source}"
-        );
-    }
-    assert!(strict_json::deserialize::<JsonValue>(br#"{"source":{}}"#).is_ok());
-}
-
-#[test]
-fn native_fault_tracking_preserves_failure_order_and_has_no_cross_request_state() {
-    let before = br#"{"tail":1,"sources":[{}]}"#;
-    let after = br#"{"sources":[{}],"tail":1}"#;
-    for _ in 0..8 {
-        assert!(matches!(
-            strict_json::deserialize::<Envelope>(before),
-            Err(ContractError::Json(_))
-        ));
-        assert!(matches!(
-            strict_json::deserialize::<Envelope>(after),
-            Err(ContractError::MissingTypeDiscriminator)
-        ));
-        assert!(matches!(
-            strict_json::deserialize::<Envelope>(
-                br#"{"sources":[{"kind":"log","kind":"log"}],"tail":true}"#
-            ),
-            Err(ContractError::Json(_))
-        ));
-        assert!(strict_json::deserialize::<Envelope>(br#"{"sources":[{"kind":"log","scope":"s","name":"n","correlation":{}}],"tail":true}"#).is_ok());
     }
 }

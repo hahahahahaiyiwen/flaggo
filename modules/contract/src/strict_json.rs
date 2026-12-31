@@ -6,15 +6,13 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
 
-mod tracked;
-
 pub const MAXIMUM_DOCUMENT_BYTES: usize = 262_144;
 pub const MAXIMUM_DEPTH: usize = 16;
 pub const MAXIMUM_STRING_BYTES: usize = 16_384;
 
 pub fn deserialize<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ContractError> {
     validate(bytes)?;
-    tracked::deserialize(bytes)
+    Ok(serde_json::from_slice(bytes)?)
 }
 
 pub fn serialize<T: serde::Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, ContractError> {

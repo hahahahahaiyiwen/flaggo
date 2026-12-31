@@ -93,6 +93,8 @@ impl ContractObservability {
             "contract.validate" => span!("flaggo.contract.validate"),
             "contract.deploy" => span!("flaggo.contract.deploy"),
             "contract.catalog.read" => span!("flaggo.contract.catalog.read"),
+            "objective.read" => span!("flaggo.objective.read"),
+            "objective.replace" => span!("flaggo.objective.replace"),
             "contract.executables.read" => span!("flaggo.contract.executables.read"),
             "candidate.submit" => span!("flaggo.candidate.submit"),
             "candidate.activate" => span!("flaggo.candidate.activate"),

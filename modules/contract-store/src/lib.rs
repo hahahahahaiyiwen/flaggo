@@ -34,6 +34,11 @@ const COMPONENT: &str = "contract-store";
 const SCHEMA: &str = "
     INSERT INTO flaggo_schema_versions(component, version)
     VALUES ('contract-store', 4) ON CONFLICT(component) DO NOTHING;
+    CREATE TABLE IF NOT EXISTS application_objectives (
+        tenant TEXT NOT NULL, application TEXT NOT NULL, environment TEXT NOT NULL,
+        declaration TEXT NOT NULL,
+        PRIMARY KEY(tenant, application, environment)
+    );
     CREATE TABLE IF NOT EXISTS decision_contract_resources (
         resource_key TEXT PRIMARY KEY, contract_name TEXT NOT NULL,
         tenant TEXT NOT NULL, application TEXT NOT NULL, environment TEXT NOT NULL,
@@ -341,35 +346,134 @@ mod sqlite {
             row.as_ref().map(|row| read_version(row, &key)).transpose()
         }
 
-        pub async fn list_all_current(
+        pub async fn objective(
             &self,
             scope: &ResourceScope,
             cancellation: Cancellation,
-        ) -> Result<Vec<AcceptedContractVersion>, ContractStoreError> {
+        ) -> Result<Option<String>, ContractStoreError> {
             check(&cancellation)?;
             scope.validate()?;
-            let rows = sqlx::query("SELECT versions.resource_key, versions.contract_digest,
-            versions.accepted_at, versions.contract_json
-            FROM decision_contract_current AS current
-            JOIN decision_contract_versions AS versions
-            ON versions.resource_key = current.resource_key AND versions.contract_digest = current.contract_digest
-            JOIN decision_contract_resources AS resources ON resources.resource_key = versions.resource_key
-            WHERE resources.tenant = ? AND resources.application = ? AND resources.environment = ?
-            ORDER BY resources.contract_name ASC, versions.contract_digest ASC")
-            .bind(&scope.tenant).bind(&scope.application).bind(&scope.environment).fetch_all(&self.pool).await?;
+            Ok(sqlx::query_scalar(
+                "SELECT declaration FROM application_objectives
+                 WHERE tenant = ? AND application = ? AND environment = ?",
+            )
+            .bind(&scope.tenant)
+            .bind(&scope.application)
+            .bind(&scope.environment)
+            .fetch_optional(&self.pool)
+            .await?)
+        }
+
+        pub async fn replace_objective(
+            &self,
+            scope: &ResourceScope,
+            declaration: Option<&str>,
+            cancellation: Cancellation,
+        ) -> Result<(), ContractStoreError> {
             check(&cancellation)?;
-            rows.iter()
-                .map(|row| {
-                    check(&cancellation)?;
-                    let version = read_version(row, row.try_get("resource_key")?)?;
-                    if ResourceScope::try_from(&version.contract.authority)? != *scope {
-                        return Err(ContractStoreError::Integrity(
-                            "Stored resource namespace disagrees with catalog scope.".into(),
-                        ));
-                    }
-                    Ok(version)
-                })
-                .collect()
+            scope.validate()?;
+            if declaration.is_some_and(|text| text.trim().is_empty()) {
+                return Err(argument("declaration", "An objective cannot be blank."));
+            }
+            let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            check(&cancellation)?;
+            if let Some(text) = declaration {
+                sqlx::query(
+                    "INSERT INTO application_objectives(tenant, application, environment, declaration)
+                     VALUES (?, ?, ?, ?) ON CONFLICT(tenant, application, environment)
+                     DO UPDATE SET declaration = excluded.declaration",
+                )
+                .bind(&scope.tenant)
+                .bind(&scope.application)
+                .bind(&scope.environment)
+                .bind(text)
+                .execute(&mut *transaction)
+                .await?;
+            } else {
+                sqlx::query(
+                    "DELETE FROM application_objectives
+                     WHERE tenant = ? AND application = ? AND environment = ?",
+                )
+                .bind(&scope.tenant)
+                .bind(&scope.application)
+                .bind(&scope.environment)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            check(&cancellation)?;
+            transaction.commit().await?;
+            Ok(())
+        }
+
+        pub async fn catalog(
+            &self,
+            scope: &ResourceScope,
+            limit: i32,
+            cursor: Option<&str>,
+            cancellation: Cancellation,
+        ) -> Result<ContractVersionPage, ContractStoreError> {
+            check(&cancellation)?;
+            scope.validate()?;
+            if !(1..=200).contains(&limit) {
+                return Err(argument("limit", "Page size must be between 1 and 200."));
+            }
+            let (name, digest) = cursor
+                .map(|c| cursor::decode_catalog(scope, c))
+                .transpose()
+                .map_err(|_| argument("cursor", "Invalid application catalog cursor."))?
+                .unwrap_or_default();
+            // Separate ranges let SQLite seek by digest within the cursor's name.
+            let rows = sqlx::query(
+                "SELECT r.contract_name, v.resource_key, v.contract_digest, v.accepted_at, v.contract_json
+                 FROM decision_contract_versions AS v
+                 JOIN decision_contract_resources AS r ON r.resource_key = v.resource_key
+                 WHERE r.tenant = ?1 AND r.application = ?2 AND r.environment = ?3
+                   AND r.contract_name = ?4 AND v.contract_digest > ?5
+                 UNION ALL
+                 SELECT r.contract_name, v.resource_key, v.contract_digest, v.accepted_at, v.contract_json
+                 FROM decision_contract_versions AS v
+                 JOIN decision_contract_resources AS r ON r.resource_key = v.resource_key
+                 WHERE r.tenant = ?1 AND r.application = ?2 AND r.environment = ?3
+                   AND r.contract_name > ?4
+                 ORDER BY contract_name, contract_digest LIMIT ?6",
+            )
+            .bind(&scope.tenant)
+            .bind(&scope.application)
+            .bind(&scope.environment)
+            .bind(name)
+            .bind(digest)
+            .bind(limit + 1)
+            .fetch_all(&self.pool)
+            .await?;
+            check(&cancellation)?;
+            let mut versions = Vec::new();
+            for row in rows.iter().take(limit as usize) {
+                check(&cancellation)?;
+                let version = read_version(row, row.try_get("resource_key")?)?;
+                if ResourceScope::try_from(&version.contract.authority)? != *scope
+                    || version.contract.name != row.try_get::<String, _>("contract_name")?
+                {
+                    return Err(ContractStoreError::Integrity(
+                        "Stored resource disagrees with catalog identity.".into(),
+                    ));
+                }
+                versions.push(version);
+            }
+            let next_cursor = if rows.len() > versions.len() {
+                let last = versions.last().expect("positive page size");
+                let resource = ContractResourceId::try_from(&last.contract)?;
+                Some(
+                    cursor::encode_catalog(&resource, &last.contract_digest).map_err(|_| {
+                        ContractStoreError::Integrity("Invalid catalog identity.".into())
+                    })?,
+                )
+            } else {
+                None
+            };
+            Ok(ContractVersionPage {
+                versions,
+                next_cursor,
+            })
         }
 
         pub async fn list(
@@ -474,6 +578,7 @@ mod sqlite {
             if row.try_get_raw("version")?.type_info().name() != "INTEGER"
                 || row.try_get::<i64, _>("version")? != SCHEMA_VERSION { return Ok(false); }
             for query in [
+                "SELECT tenant, application, environment, declaration FROM application_objectives LIMIT 0",
                 "SELECT resource_key, contract_name, tenant, application, environment FROM decision_contract_resources LIMIT 0",
                 "SELECT resource_key, contract_digest, accepted_at, contract_json FROM decision_contract_versions LIMIT 0",
                 "SELECT resource_key, contract_digest FROM decision_contract_current LIMIT 0",

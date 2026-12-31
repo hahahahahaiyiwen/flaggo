@@ -1,5 +1,7 @@
 //! Shared canonical identity and numeric-boundary corpus for pinned consumers.
-use flaggo_contract::{JsonValue, ValueSchema, digests, strict_json, value_schema};
+use flaggo_contract::{
+    DecisionContract, JsonValue, ValueSchema, digests, strict_json, value_schema,
+};
 use flaggo_expression::ExpressionCompiler;
 use serde_json::json;
 
@@ -7,11 +9,33 @@ pub const FIXTURE_REVISION: &str = "flaggo.canonical-conformance/v1";
 
 pub fn c01_canonical() {
     let compiler = ExpressionCompiler::default();
+    let corpus: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../contracts/conformance/management-digests-v5.json"
+    ))
+    .unwrap();
+    for vector in corpus["vectors"].as_array().unwrap() {
+        let mut definitions = vector["contracts"].as_array().unwrap().clone();
+        if let Some(rules) = vector.get("formattedRules") {
+            let mut formatted = definitions[0].clone();
+            formatted["authoredExecutable"]["rules"] = rules.clone();
+            definitions.push(formatted);
+        }
+        for definition in definitions {
+            let contract: DecisionContract =
+                strict_json::deserialize(&serde_json::to_vec(&definition).unwrap()).unwrap();
+            assert_eq!(
+                digests::contract_digest(&contract, Some(&compiler)).unwrap(),
+                vector["contractDigest"],
+                "{}",
+                vector["name"]
+            );
+        }
+    }
     let original = crate::contract();
     let digest = digests::contract_digest(&original, Some(&compiler)).unwrap();
     assert_eq!(
         digest,
-        "sha256:7394e6ec3d9eee8d559c4e5b44b15fb5ab7827e5307d5877f369ba0c9ded8098"
+        "sha256:d77bb21738f73840a5e45635468a361287b2b1b0abe4d975f311de23192131cf"
     );
     let mut reordered = original.clone();
     reordered.attributes.reverse();
@@ -21,23 +45,6 @@ pub fn c01_canonical() {
         digest,
         digests::contract_digest(&reordered, Some(&compiler)).unwrap()
     );
-    let mut collections = original.clone();
-    let learning = collections.learning.as_mut().unwrap();
-    let guardrails = learning.objective.guardrails.as_mut().unwrap();
-    let mut extra = guardrails[0].clone().unwrap();
-    extra.name = "second-guardrail".into();
-    guardrails.push(Some(extra));
-    let collection_digest = digests::contract_digest(&collections, Some(&compiler)).unwrap();
-    let learning = collections.learning.as_mut().unwrap();
-    assert!(learning.evidence.len() > 1);
-    learning.evidence.reverse();
-    learning.objective.guardrails.as_mut().unwrap().reverse();
-    learning.evidence[0].as_mut().unwrap().description = Some("presentation only".into());
-    assert_eq!(
-        collection_digest,
-        digests::contract_digest(&collections, Some(&compiler)).unwrap()
-    );
-
     let mut literals = original.clone();
     literals.authored_executable = None;
     literals.result.schema = serde_json::from_value(json!({

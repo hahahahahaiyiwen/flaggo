@@ -7,9 +7,10 @@ exchanges; the two worker sections below describe Rust capabilities, not new API
 
 ## Application-level analysis: target interfaces
 
-**Staged interfaces ([#110](https://github.com/hahahahahaiyiwen/flaggo/issues/110)).**
-The [shipped contracts](#shipped-contracts) below remain authoritative until
-cutover. The [target lifecycle](../docs/design/architecture/APPLICATION_ANALYSIS.md)
+**Integration in progress ([#110](https://github.com/hahahahahaiyiwen/flaggo/issues/110)).**
+The table compares the pre-cutover baseline with the target. See
+[Contract Service](#contract-service) for the implemented v5 subset.
+The [target lifecycle](../docs/design/architecture/APPLICATION_ANALYSIS.md)
 defines objective interpretation, activity, recovery and the two-release scenario.
 
 In this map **application** means `(tenant, application, environment)`.
@@ -17,7 +18,7 @@ An **exact target** adds decision name and accepted contract digest. A release
 can use many targets; multiple releases can share one. Neither observed traffic
 nor the latest version by name determines permission to write.
 
-| Boundary and owner | Today | Target exchange | Failure and retry | Specification |
+| Boundary and owner | Baseline | Target exchange | Failure and retry | Specification |
 | --- | --- | --- | --- | --- |
 | Deployment / TypeScript SDK -> Contract Service | Definition can include `learning` | Bind scope to name, `expression_syntax`, attributes, result/default and optional `authoredExecutable`. Return the accepted digest and bootstrap activation; generate exact SDK bindings. | Reject `learning` and scope mismatch. Repeat the same scoped deployment idempotently. | #111 management OpenAPI, model/deployment schemas and SDK types |
 | Application owner -> Contract Service -> Analysis | Objective embedded in each learning contract | Owner sets or clears optional application intent; Analysis reads the declaration or explicit absence. The working interpretation belongs to Analysis, not the contract. | Repeating the same set/clear has the same effect. A failed read is not absence; retry rather than infer a replacement. | #111 management OpenAPI and SDK; #113 analyst context |
@@ -61,25 +62,28 @@ Decision evaluation does not call or wait for the telemetry pipeline.
 
 ## Contract Service
 
-Deployment and management clients use [Management v4](openapi/flaggo-management-v4.yaml)
-and its [models](schemas/management-models-v4.schema.json). The addressed resource is
+Contract Service uses [Management v5](openapi/flaggo-management-v5.yaml)
+and its [models](schemas/management-models-v5.schema.json) for deployment,
+owner intent and discovery. The addressed decision resource is
 `(tenant, application, environment, contractName)`; `contractDigest` identifies immutable
 content including declared authority. Route and body must agree. Identity does not
 grant access: an injected policy authorizes operations on the addressed resource.
-Materializer and Analysis read the scoped current catalog; Analysis also reads the
-current contract. Management's current version by name is **not** the runtime selector.
+Owners can replace or clear the application declaration. Analysis reads it
+separately from the paginated catalog of all accepted versions and their
+serving identities. Management's current version by name is **not** the runtime
+selector. The v4 clients described below await cutover, not a compatibility route.
 
 Validation computes a digest without writing. An idempotent deploy publishes the
 accepted version, bootstrap executable/activation and current pointer atomically;
 new versions are ready with a generated default, not accepted into a runtime gap.
-Contract Service alone owns contracts, executables and activation. It recompiles
+Contract Service alone owns contracts, executables and activation. Pending #115, it recompiles
 submitted rules and checks the current digest atomically with Candidate admission,
 including retries. An exact current retry returns the original admission
 with its current lifecycle; it does not reopen it. A separate activation (manual or
 paced worker) checks currentness and expected state versions before replacing the
 active executable; a conflict leaves authority unchanged. See the [lifecycle implementation](../modules/contract-application/src/lifecycle.rs),
 [authority capability](../modules/executable-store/src/authority.rs) and
-[deploy/read fixtures](fixtures/management/decision-contract/).
+[deploy/read fixtures](fixtures/management-v5/).
 
 ## Decision Service
 
