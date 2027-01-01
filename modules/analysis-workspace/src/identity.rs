@@ -1,4 +1,18 @@
+use flaggo_analysis_domain::{AnalysisAuthority, AnalysisError};
 use sha2::{Digest, Sha256};
+
+pub fn application_workspace_id(scope: &AnalysisAuthority) -> Result<String, AnalysisError> {
+    scope
+        .validate()
+        .map_err(|error| AnalysisError::workspace(error.to_string()))?;
+    Ok(sha256_digest(
+        format!(
+            "flaggo.application-workspace/v1\n{}/{}/{}",
+            scope.tenant, scope.application, scope.environment
+        )
+        .as_bytes(),
+    ))
+}
 
 #[must_use]
 pub fn sha256_digest(bytes: &[u8]) -> String {

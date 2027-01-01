@@ -1,4 +1,4 @@
-//! Staged application workspace boundary. Persistence and fencing belong to adapters.
+//! Application workspace boundary. Persistence and fencing belong to adapters.
 
 use crate::{WorkspaceFileSystem, sha256_digest};
 use async_trait::async_trait;
@@ -6,15 +6,15 @@ use chrono::{DateTime, TimeDelta, Utc};
 use flaggo_analysis_domain::{
     AnalysisAuthority, AnalysisContractIdentity, AnalysisError,
     runs::{
-        AdmissionReceipt, CommittedReport, Lifecycle, RoundAttempt, RoundId, RoundReport, RunEnd,
-        RunId, TargetedProposal, VersionObservation, WorkingObjective,
+        AdmissionReceipt, CommittedReport, Lifecycle, NextStep, RoundAttempt, RoundId, RoundReport,
+        RunEnd, RunId, TargetedProposal, VersionObservation, WorkingObjective,
     },
 };
 use flaggo_contract::{AnalysisCandidateProvenance, ExecutableRule, digests::is_sha256_digest};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ApplicationClaim {
     pub scope: AnalysisAuthority,
     pub workspace_id: String,
@@ -96,13 +96,31 @@ impl RunProgress {
                 return Err(AnalysisError::workspace("cannot reopen a finished run"));
             }
         }
-        if run.round.number.get() != 1 || run.observation_started_at.is_some() {
+        if run.round.run.run_id.trim().is_empty()
+            || run.round.number.get() != 1
+            || run.observation_started_at.is_some()
+        {
             return Err(AnalysisError::workspace(
                 "expected the first round of a new run",
             ));
         }
         self.slot = RunSlot::Open(run);
         Ok(())
+    }
+
+    /// The adapter checks uniqueness and persists the reservation with this debit.
+    pub fn reserve_attempt(&mut self, attempt: &RoundAttempt) -> Result<OpenRun, AnalysisError> {
+        let RunSlot::Open(run) = &mut self.slot else {
+            return Err(AnalysisError::workspace("no open run"));
+        };
+        if run.round != attempt.round || !valid_id(&attempt.attempt_id) {
+            return Err(AnalysisError::workspace("invalid round attempt"));
+        }
+        run.remaining_attempts = run
+            .remaining_attempts
+            .checked_sub(1)
+            .ok_or_else(|| AnalysisError::LimitExceeded("run attempts exhausted".into()))?;
+        Ok(run.clone())
     }
 
     /// Append the returned record under its attempt atomically with this checkpoint.
@@ -116,15 +134,18 @@ impl RunProgress {
         let RunSlot::Open(run) = &mut self.slot else {
             return Err(AnalysisError::workspace("no open run"));
         };
-        if run.round != attempt.round
-            || completed_at < run.ready_at
-            || report
-                .assessment
-                .versions
-                .iter()
-                .any(|v| v.serving.target.scope != run.round.run.scope)
-        {
+        if run.round != attempt.round || completed_at < run.ready_at {
             return Err(AnalysisError::workspace("report outside current round"));
+        }
+        for version in &report.assessment.versions {
+            version.validate_scope(&run.round.run.scope)?;
+        }
+        match (&report.next, &transition) {
+            (NextStep::Observe { .. }, RoundTransition::WaitUntil(_))
+            | (_, RoundTransition::End(RunEnd::BudgetExhausted)) => {}
+            (NextStep::Conclude, RoundTransition::End(RunEnd::Concluded))
+                if completed_at < run.deadline => {}
+            _ => return Err(AnalysisError::workspace("inconsistent report transition")),
         }
         match transition {
             RoundTransition::WaitUntil(at) => {
@@ -212,13 +233,16 @@ pub struct AdmissionRequest<'a> {
     pub provenance: AnalysisCandidateProvenance,
 }
 
+fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.chars().count() <= 256
+}
+
 impl SealedProposal {
     /// Digest the stored bytes, never an attempted reconstruction from newer files.
     pub fn from_manifest(bytes: &[u8]) -> Result<Self, AnalysisError> {
         let manifest: ProposalManifest = serde_json::from_slice(bytes)
             .map_err(|err| AnalysisError::workspace(err.to_string()))?;
         let run = &manifest.original.round.run;
-        let valid_id = |id: &str| !id.trim().is_empty() && id.chars().count() <= 256;
         if !valid_id(&manifest.proposal_id)
             || !valid_id(&manifest.original.attempt_id)
             || !is_sha256_digest(&run.workspace_id)
@@ -228,7 +252,8 @@ impl SealedProposal {
             || manifest
                 .versions
                 .iter()
-                .any(|v| v.serving.target.scope != run.scope)
+                .any(|v| v.validate_scope(&run.scope).is_err())
+            || manifest.artifacts().any(|digest| !is_sha256_digest(digest))
             || !manifest
                 .versions
                 .iter()
@@ -246,6 +271,14 @@ impl SealedProposal {
 
     pub fn target(&self) -> &AnalysisContractIdentity {
         &self.manifest.proposal.target
+    }
+
+    pub fn manifest(&self) -> &ProposalManifest {
+        &self.manifest
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.manifest_digest
     }
 
     /// Recovery always uses the original attempt, never the new claim's identity.
@@ -304,12 +337,24 @@ impl SealedProposal {
     }
 }
 
+impl ProposalManifest {
+    pub fn artifacts(&self) -> impl Iterator<Item = &str> {
+        self.artifact_digests.iter().map(String::as_str).chain(
+            self.queries
+                .iter()
+                .map(|query| query.dataset_digest.as_str()),
+        )
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CellExecution {
     pub attempt: RoundAttempt,
     pub execution_id: String,
     pub source_digest: String,
 }
 
+#[derive(Debug, Eq, PartialEq)]
 pub enum CellReservation {
     Granted,
     Uncertain,
@@ -353,6 +398,13 @@ pub trait ApplicationLease: ReportHistory {
         &self,
         attempt: &RoundAttempt,
     ) -> Result<Arc<dyn WorkspaceFileSystem>, AnalysisError>;
+    /// Store immutable workspace-local bytes and return their content digest.
+    async fn put_artifact(
+        &self,
+        attempt: &RoundAttempt,
+        bytes: &[u8],
+    ) -> Result<String, AnalysisError>;
+    async fn read_artifact(&self, digest: &str) -> Result<Vec<u8>, AnalysisError>;
     /// An existing pending execution is uncertain, never a second grant.
     async fn reserve_cell(&self, cell: &CellExecution) -> Result<CellReservation, AnalysisError>;
     /// Only the original reservation's epoch can publish an immutable result.

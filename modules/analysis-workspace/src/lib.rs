@@ -1,6 +1,6 @@
 //! Durable analysis-workspace contracts and the local filesystem provider.
 //!
-//! This crate owns claims, cycle persistence, recovery, sealing, and virtual
+//! This crate owns claims, run and round persistence, recovery, sealing, and virtual
 //! filesystem policy. It does not discover contracts, query evidence, run
 //! agents, or submit Candidates.
 
@@ -11,7 +11,7 @@ pub mod policy;
 mod provider;
 pub mod runs;
 
-pub use identity::{sha256_digest, workspace_id};
+pub use identity::{application_workspace_id, sha256_digest, workspace_id};
 #[cfg(feature = "local")]
 pub use local::LocalWorkspaceProvider;
 pub use provider::{

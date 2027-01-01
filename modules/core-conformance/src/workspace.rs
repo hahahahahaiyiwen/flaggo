@@ -10,6 +10,8 @@ use flaggo_analysis_workspace::{
 };
 use serde_json::json;
 
+pub mod application;
+
 pub const FIXTURE_REVISION: &str = "flaggo.workspace-conformance/v1";
 
 pub trait WorkspaceFixture {

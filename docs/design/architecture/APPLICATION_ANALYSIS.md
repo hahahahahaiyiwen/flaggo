@@ -54,7 +54,7 @@ waiting. Neither a catalog change nor a receipt starts a new run.
 
 A busy claim defers work. Release the claim during waits. Loss of the
 process or session alone does not end the run: reclaim and read the
-[workspace checkpoint](../../../modules/analysis-workspace/README.md#staged-application-workspace).
+[workspace checkpoint](../../../modules/analysis-workspace/README.md#application-workspace).
 Every terminal path preserves committed objectives, reports, notes, evidence
 references, predictions and unresolved submissions. A fresh session can
 compare a prior R1 prediction with results after R2 appears. It must check

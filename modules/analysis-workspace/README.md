@@ -1,18 +1,22 @@
 # Analysis workspace contracts and local adapter
 
-The portable `WorkspaceProvider`, `WorkspaceLease` and virtual filesystem
-contracts describe cycle preparation, handoffs, budgets, candidate sealing,
-recovery and relative artifact access. They do not require a host directory.
+The portable `ApplicationWorkspaces`, `ApplicationLease` and virtual filesystem
+contracts describe application runs, handoffs, budgets, proposal sealing and
+recovery. They do not require a host directory.
 Use `default-features = false` to consume these contracts without the local
 filesystem implementation, temporary-file dependency or local UUID allocation.
 
-## Staged application workspace
+## Application workspace
 
-[`runs`](src/runs.rs) specifies the [application lifecycle](../../docs/design/architecture/APPLICATION_ANALYSIS.md#run-and-round-lifecycle).
-It is not implemented by `LocalWorkspaceProvider`. The cycle contracts below
-still describe the shipped worker.
+[`LocalWorkspaceProvider`](src/local/application.rs) implements the
+[`runs`](src/runs.rs) capabilities for the [application lifecycle](../../docs/design/architecture/APPLICATION_ANALYSIS.md#run-and-round-lifecycle).
+The worker's switch from the per-decision cycle API is separate. No catalog,
+scheduler, admission client or analyst session is required to reopen a workspace.
 
 - One stable workspace ID belongs to `(tenant, application, environment)`.
+  `application_workspace_id` hashes `flaggo.application-workspace/v1`, a newline
+  and the three validated identifiers joined by `/`. Neither the decision name
+  nor the release, contract or executable digest participates.
   Serialize claims per scope and advance the epoch on replacement. Check the
   live claim and current attempt inside each protected write, including file
   writes and handoff publication. Revoke derived capabilities on release.
@@ -20,7 +24,10 @@ still describe the shipped worker.
 - Persist reservations before work. A lost attempt stays charged. Bind each
   Python execution ID to its original source and attempt; reject conflicting
   reuse. Return a completed result or uncertainty, never a second grant for
-  an existing reservation.
+  an existing reservation. `put_artifact` stores immutable source, result,
+  query or evidence bytes under their SHA-256 digest. `read_artifact` verifies
+  those bytes in the claimed workspace. The mutable `/workspace/analysis` and
+  `/workspace/handoffs` directories survive attempts but cannot modify a seal.
 - Append objective revisions and reports with their source attempts. Commit
   the immutable `CommittedReport`, latest-attempt pointer and next round or
   finish together. An observation stores both its start and its due time.
@@ -35,9 +42,29 @@ still describe the shipped worker.
   under a unique proposal ID. Seal that snapshot, not the whole workspace.
   Restore against the recorded digest, and bind each receipt to that digest
   and exact target. Record an identical receipt once; never overwrite a
-  conflict. Do not export claims or epochs to Contract Service.
+  conflict. Record definitive rejection separately; denial or uncertainty
+  leaves the seal pending. A new claim recovers the original rules, exact
+  scoped target, proposal ID and attempt even after a new run or objective
+  revision. Do not export claims or epochs to Contract Service.
 
-## Portable policy and codecs
+Locally, `applications/<workspace-hash>` holds a lifetime file lock, a
+checkpoint, immutable artifacts and the agent-visible `files` directory.
+One I/O gate serializes lease operations, file access and revocation. Store
+artifact and manifest bytes before publishing references. Replace the
+checkpoint atomically to publish each reservation, report with its transition,
+or proposal outcome. A crash before publication can leave unreferenced bytes,
+not a committed report or a grant to repeat a reserved execution. This is a
+trusted single-host adapter, not distributed lease or process isolation.
+
+Run `workspace::application::fenced_attempts` and
+`workspace::application::rollout_recovery` from `flaggo-core-conformance`
+against fresh, independently reopened storage to qualify these capabilities.
+
+## Per-decision cycle policy and codecs
+
+The `WorkspaceProvider` and `WorkspaceLease` cycle contracts below describe
+the worker before the coordinated application cutover. They do not map
+decision directories into application workspaces.
 
 `flaggo_analysis_workspace::policy` is available without default features. Its
 serde snapshots retain the v1 local representation; they are storage facts, not
