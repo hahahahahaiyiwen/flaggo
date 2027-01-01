@@ -724,6 +724,7 @@ mod tests {
                     },
                     last_seen: Some(DateTime::UNIX_EPOCH),
                     observed_releases: vec![],
+                    observed_releases_truncated: false,
                 }],
                 queries: vec![],
                 artifact_digests: vec![],

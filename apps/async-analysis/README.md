@@ -72,14 +72,19 @@ report and releases the claim until due; resumption reports the actual wait.
 round within budget. Explicit shutdown interrupts active analysis.
 
 `list_decisions` refreshes all catalog pages, activity and observed releases.
+The assessment retains the last successful analyst refresh. When a release
+query hits its limit, `observed_releases_truncated` marks the partial list in
+observations, reports and proposal manifests. Activity uses a separate aggregate.
 `get_policy` reads a definition and active rules by exact target. An accepted
 version can receive a new proposal only with a qualifying receipt in
 `(now - 24h, now]`. Missing traffic never retires a contract. A rollout does
 not stop a round. Pending submissions are reconciled before scheduling, even
 during waits or after a run ends. Retries reuse the sealed target, rules,
-proposal ID, attempt and manifest. A definitive rejection ends that submission.
-If Management denies submission, restore authorization and restart the worker
-to retry pending seals. Activation remains independent.
+proposal ID, attempt and manifest. A conflict leaves that target pending
+without blocking other targets or scheduling. A definitive rejection ends
+that submission. If Management denies submission (including a hidden
+`resource-not-found`), restore authorization and restart the worker to retry
+pending seals. Activation remains independent.
 
 Python is **trusted local execution, not a sandbox**. Use an isolated host
 with appropriate OS access. A temporary process and directory are scoped to

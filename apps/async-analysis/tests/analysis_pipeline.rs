@@ -48,7 +48,7 @@ fn r1() -> Value {
         .clone()
 }
 
-async fn seed_receipt(database_url: &str) {
+async fn seed_receipts(database_url: &str) {
     use flaggo_analysis_workspace::sha256_digest;
     let store = SqliteEvidenceStore::connect(database_url).await.unwrap();
     let claim = store.replace_projection_claim(None).await.unwrap();
@@ -79,6 +79,13 @@ async fn seed_receipt(database_url: &str) {
         service_version: Some("A".into()),
         versions: versions.clone(),
     };
+    let second = EvidenceObservation {
+        observation_id: sha256_digest(b"receipt-b"),
+        logical_source_id: sha256_digest(b"source-b"),
+        decision_id: Some("sent-2".into()),
+        service_version: Some("B".into()),
+        ..observation.clone()
+    };
     store
         .commit(
             claim,
@@ -87,10 +94,16 @@ async fn seed_receipt(database_url: &str) {
             EvidenceMaterializationCommit {
                 key: ForwardMaterializationKey { versions },
                 inbox_batch_id: 1,
-                observations: vec![EvidenceObservationWrite {
-                    observation,
-                    candidate_ordinal: 0,
-                }],
+                observations: vec![
+                    EvidenceObservationWrite {
+                        observation,
+                        candidate_ordinal: 0,
+                    },
+                    EvidenceObservationWrite {
+                        observation: second,
+                        candidate_ordinal: 1,
+                    },
+                ],
                 diagnostics: vec![],
             },
         )
@@ -179,12 +192,13 @@ impl AnalystSession for NoChange {
             assert!(turn.versions[0].last_seen.is_none());
             assert!(turn.versions[1].active_at(turn.now));
             assert_eq!(turn.versions[1].observed_releases, ["A"]);
+            assert!(turn.versions[1].observed_releases_truncated);
         } else {
             assert!(turn.versions.is_empty());
         }
         let cell = "assert 'n' not in globals()\nn = sql('SELECT COUNT(*) AS n FROM observations')['rows'][0]['n']\nprint(n)";
         let result = tools.run_python("first", cell).await?;
-        let visible = usize::from(scope.application == "sender");
+        let visible = if scope.application == "sender" { 2 } else { 0 };
         assert_eq!(
             result["output"].as_str().unwrap().trim(),
             visible.to_string()
@@ -221,7 +235,7 @@ impl AnalystSession for NoChange {
 async fn polls_even_silent_applications_and_isolates_evidence_and_history() {
     let root = tempfile::tempdir().unwrap();
     let database_url = format!("sqlite://{}", root.path().join("evidence.db").display());
-    seed_receipt(&database_url).await;
+    seed_receipts(&database_url).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -240,7 +254,7 @@ async fn polls_even_silent_applications_and_isolates_evidence_and_history() {
         database_url, contract_service_url: base, workspace_root: root.path().join("workspaces"),
         copilot_home: root.path().join("unused"), inference: CopilotInferenceConfig::GitHub { model: None, token: None },
         max_agents: 1.try_into().unwrap(), poll_interval: Duration::from_millis(50),
-        query_max_rows: 10.try_into().unwrap(), query_max_bytes: 4096, query_timeout: Duration::from_secs(3),
+        query_max_rows: 1.try_into().unwrap(), query_max_bytes: 4096, query_timeout: Duration::from_secs(3),
         coordinator: CoordinatorConfig { run_budget: TimeDelta::minutes(2), max_attempts: 1.try_into().unwrap(),
             schedule: Schedule { cadence: TimeDelta::hours(1), minimum_delay: TimeDelta::seconds(1),
                 default_delay: TimeDelta::seconds(2), maximum_delay: TimeDelta::minutes(1) }},

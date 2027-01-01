@@ -290,7 +290,22 @@ impl CandidateAdmission for ContractServiceClient {
                 self.submission_denied.store(true, Ordering::Relaxed);
                 Err(AdmissionFailure::Denied)
             }
-            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY | StatusCode::NOT_FOUND => {
+            StatusCode::NOT_FOUND => {
+                let problem = read::<Value>(response)
+                    .await
+                    .map_err(|_| AdmissionFailure::Uncertain(status.to_string()))?;
+                match problem["type"].as_str() {
+                    Some("https://flaggo.dev/problems/contract-version-not-found") => {
+                        Err(AdmissionFailure::Rejected(status.to_string()))
+                    }
+                    Some("https://flaggo.dev/problems/resource-not-found") => {
+                        self.submission_denied.store(true, Ordering::Relaxed);
+                        Err(AdmissionFailure::Denied)
+                    }
+                    _ => Err(AdmissionFailure::Uncertain(status.to_string())),
+                }
+            }
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                 Err(AdmissionFailure::Rejected(status.to_string()))
             }
             StatusCode::CONFLICT => Err(AdmissionFailure::Conflict(

@@ -1,8 +1,5 @@
 //! Deterministic application analysis scenarios. No model or running service.
 
-#[path = "application_runs/scheduling.rs"]
-mod scheduling;
-
 use chrono::{DateTime, TimeDelta, Utc};
 use flaggo_analysis_application::runs::{
     AdmissionFailure, CandidateAdmission, RunPlan, Schedule, can_target, reconcile,
@@ -25,13 +22,17 @@ use std::{collections::VecDeque, sync::Mutex};
 macro_rules! management {
     ($case:literal) => {
         serde_json::from_str::<Value>(include_str!(concat!(
-            "../../../contracts/fixtures/management-v5/",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contracts/fixtures/management-v5/",
             $case,
             ".json"
         )))
         .unwrap()
     };
 }
+
+#[path = "application_runs/scheduling.rs"]
+mod scheduling;
 
 fn rollout() -> Value {
     serde_json::from_str(include_str!(
@@ -94,6 +95,7 @@ fn version(alias: &str, seen: i64) -> VersionObservation {
             active_executable_digest: entry["activeExecutableDigest"].as_str().unwrap().into(),
         },
         last_seen: Some(hour(seen)),
+        observed_releases_truncated: false,
         observed_releases: corpus["releases"]
             .as_object()
             .unwrap()
@@ -638,7 +640,12 @@ async fn management_retries_the_sealed_r1_post_only_after_reauthorization() {
         requests.push((uri.to_string(), body));
         match requests.len() {
             1 => (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)),
-            2 => (StatusCode::FORBIDDEN, Json(Value::Null)),
+            2 => (StatusCode::NOT_FOUND, Json(Value::Null)),
+            3 => (
+                StatusCode::NOT_FOUND,
+                Json(json!({"type":"https://flaggo.dev/problems/resource-not-found","status":404})),
+            ),
+            4 => (StatusCode::FORBIDDEN, Json(Value::Null)),
             _ => (
                 StatusCode::OK,
                 Json(management!("replay-r1")["expected"]["body"].clone()),
@@ -652,21 +659,25 @@ async fn management_retries_the_sealed_r1_post_only_after_reauthorization() {
     });
     let client = || ContractServiceClient::new(&url, Duration::from_secs(5), scope()).unwrap();
     let first = client();
-    assert!(matches!(
-        reconcile(&first, &seal, None).await,
-        Err(AdmissionFailure::Uncertain(_))
-    ));
     for _ in 0..2 {
         assert!(matches!(
             reconcile(&first, &seal, None).await,
-            Err(AdmissionFailure::Denied)
+            Err(AdmissionFailure::Uncertain(_))
         ));
+    }
+    for worker in [first, client()] {
+        for _ in 0..2 {
+            assert!(matches!(
+                reconcile(&worker, &seal, None).await,
+                Err(AdmissionFailure::Denied)
+            ));
+        }
     }
     let record = reconcile(&client(), &seal, None).await.unwrap();
     assert_eq!(record.manifest_digest, seal.digest());
     server.abort();
     let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 5);
     for (path, body) in calls.iter() {
         assert_eq!(
             path,

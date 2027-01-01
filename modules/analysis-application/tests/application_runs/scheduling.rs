@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use flaggo_analysis_agent::adaptive::{Analyst, AnalystSession, AnalystTools, Turn};
 use flaggo_analysis_application::{
     AnalysisCoordinator, Capabilities, Clock, CoordinatorConfig, Outcome,
+    contract_client::ContractServiceClient,
     runs::{ApplicationCatalog, ApplicationDiscovery},
 };
 use flaggo_analysis_domain::runs::PolicySnapshot;
@@ -10,7 +11,7 @@ use flaggo_analysis_execution::local::PythonConfig;
 use flaggo_analysis_workspace::{LocalWorkspaceProvider, WorkspaceFileSystem};
 use flaggo_evidence_store::{
     AuthorityScope, EvidenceQueryCapabilities, EvidenceQueryLimits, EvidenceQueryRequest,
-    EvidenceQueryResult,
+    EvidenceQueryResult, EvidenceValue,
     telemetry::{Discovery, ExactTarget, ReadError, TelemetryAnalysisStore, TelemetryQueryScope},
 };
 use std::{
@@ -147,14 +148,33 @@ impl TelemetryAnalysisStore for World {
         request: EvidenceQueryRequest,
     ) -> Result<EvidenceQueryResult, ReadError> {
         assert_eq!(filter.authority.application, scope().application);
+        let mut rows = Vec::new();
+        let mut truncated = false;
+        if let Some(exact) = &filter.target {
+            let catalog = self.catalog.lock().unwrap();
+            let version = catalog
+                .iter()
+                .find(|v| v.serving.target.digest == exact.contract_digest)
+                .unwrap();
+            let limit = request.limits.max_rows.get() as usize;
+            truncated = version.observed_releases.len() > limit;
+            for release in version.observed_releases.iter().take(limit) {
+                rows.push(std::collections::BTreeMap::from([(
+                    "service_version".into(),
+                    EvidenceValue::Text {
+                        value: release.clone(),
+                    },
+                )]));
+            }
+        }
         Ok(EvidenceQueryResult {
             profile: request.profile,
             normalized_sql: request.sql,
             columns: vec![],
-            rows: vec![],
+            rows,
             observation_ids: vec![],
             result_bytes: 0,
-            truncated: false,
+            truncated,
         })
     }
     async fn last_seen_unix_nano(
@@ -189,14 +209,7 @@ impl CandidateAdmission for World {
         if self.denied.load(Ordering::SeqCst) {
             return Err(AdmissionFailure::Denied);
         }
-        Ok(serde_json::from_value(
-            serde_json::from_str::<Value>(include_str!(
-                "../../../../contracts/fixtures/management-v5/replay-r1.json"
-            ))
-            .unwrap()["expected"]["body"]
-                .clone(),
-        )
-        .unwrap())
+        Ok(serde_json::from_value(management!("replay-r1")["expected"]["body"].clone()).unwrap())
     }
 }
 
@@ -226,20 +239,25 @@ impl AnalystSession for Script {
         assert!(tools.get_policy(&foreign.target).await.is_err());
         assert!(tools.propose_executable(foreign).await.is_err());
         let mut report = prediction();
+        report.assessment.versions = turn.versions.clone();
         if world.now() == hour(0) {
             assert_eq!(turn.versions.len(), 2);
             tools.revise_objective(interpretation()).await?;
-            world
-                .catalog
-                .lock()
-                .unwrap()
-                .extend([version("R2", 0), additional("C1")]);
-            assert_eq!(tools.list_decisions().await?.len(), 4);
+            {
+                let mut catalog = world.catalog.lock().unwrap();
+                catalog[1].observed_releases.push("B".into());
+                catalog.extend([version("R2", 0), additional("C1")]);
+            }
+            let refreshed = tools.list_decisions().await?;
+            assert_eq!(refreshed.len(), 4);
+            assert_eq!(refreshed[1].observed_releases, ["A"]);
+            assert!(refreshed[1].observed_releases_truncated);
             assert_eq!(
                 tools.get_policy(&proposal.target).await?.serving.target,
                 proposal.target
             );
             world.fail_activity.store(true, Ordering::SeqCst);
+            assert!(tools.list_decisions().await.is_err());
             assert!(matches!(
                 tools.propose_executable(proposal.clone()).await,
                 Err(AnalysisError::Evidence(_))
@@ -285,7 +303,8 @@ fn additional(alias: &str) -> VersionObservation {
 async fn rollout_wait_restart_dormancy_and_return_keep_original_provenance() {
     let root = tempfile::tempdir().unwrap();
     let world = World::new();
-    let first = world.coordinator(&root);
+    let mut first = world.coordinator(&root);
+    first.capabilities.limits.max_rows = 1.try_into().unwrap();
     let lease = first.workspaces.claim(&scope()).await.unwrap();
     assert_eq!(first.run_once().await.unwrap(), [Outcome::Busy]);
     lease.release().await.unwrap();
@@ -306,6 +325,10 @@ async fn rollout_wait_restart_dormancy_and_return_keep_original_provenance() {
     assert_eq!(seals.len(), 1);
     let manifest = seals[0].manifest();
     assert_eq!(manifest.versions.len(), 4);
+    assert!(manifest.versions[1].observed_releases_truncated);
+    assert!(!manifest.versions[0].observed_releases_truncated);
+    let committed = lease.report(None).await.unwrap().unwrap();
+    assert_eq!(committed.report.assessment.versions, manifest.versions);
     assert_eq!(manifest.queries.len(), 1);
     assert_eq!(manifest.original, world.attempts.lock().unwrap()[0]);
     assert_eq!(manifest.proposal.target, version("R1", 0).serving.target);
@@ -338,6 +361,90 @@ async fn rollout_wait_restart_dormancy_and_return_keep_original_provenance() {
     assert_eq!(attempts[0].round.run, attempts[1].round.run);
     assert_ne!(attempts[1].round.run, attempts[2].round.run);
     assert_eq!(world.requests.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn persistent_admission_conflict_does_not_block_other_seals_or_scheduling() {
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    let root = tempfile::tempdir().unwrap();
+    let world = World::new();
+    let mut worker = world.coordinator(&root);
+    let lease = worker.workspaces.claim(&scope()).await.unwrap();
+    let mut open = run();
+    open.round.run.workspace_id = lease.claim().workspace_id.clone();
+    lease.open(open.clone()).await.unwrap();
+    let mut manifest = r1_manifest();
+    manifest.original.round = open.round;
+    lease.reserve_attempt(&manifest.original).await.unwrap();
+    let objective = WorkingObjective::revise(None, Ok(None), interpretation()).unwrap();
+    lease
+        .record_revision(&manifest.original, &objective)
+        .await
+        .unwrap();
+    manifest.objective_revision = objective.revision;
+    manifest.queries.clear();
+    manifest.versions.push(version("R2", 0));
+    manifest.proposal_id = "second".into();
+    let r1 = lease.seal(&manifest).await.unwrap();
+    manifest.proposal_id = "first".into();
+    manifest.proposal.target = version("R2", 0).serving.target;
+    let r2 = lease.seal(&manifest).await.unwrap();
+    lease.release().await.unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let requests = calls.clone();
+    let handler = move |Json(body): Json<Value>| async move {
+        requests.lock().unwrap().push(body.clone());
+        if body["provenance"]["cycleId"] == "first" {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"type":"https://flaggo.dev/problems/candidate-admission-conflict"})),
+            )
+        } else {
+            (
+                StatusCode::OK,
+                Json(management!("replay-r1")["expected"]["body"].clone()),
+            )
+        }
+    };
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(post(handler)))
+            .await
+            .unwrap();
+    });
+    worker.capabilities.admission =
+        Arc::new(ContractServiceClient::new(&base, Duration::from_secs(5), scope()).unwrap());
+    *world.now.lock().unwrap() = hour(2);
+    assert_eq!(
+        worker.run_once().await.unwrap(),
+        [Outcome::Ended(RunEnd::BudgetExhausted)]
+    );
+    *world.now.lock().unwrap() = hour(3);
+    worker.analyst = Arc::new(FailingAnalyst);
+    assert_eq!(worker.run_once().await.unwrap(), [Outcome::Retry]);
+    server.abort();
+    let lease = worker.workspaces.claim(&scope()).await.unwrap();
+    assert_eq!(
+        lease
+            .admission("second")
+            .await
+            .unwrap()
+            .unwrap()
+            .manifest_digest,
+        r1.digest()
+    );
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            json!(r2.request()),
+            json!(r1.request()),
+            json!(r2.request())
+        ]
+    );
+    assert_eq!(lease.pending().await.unwrap(), [r2]);
+    lease.release().await.unwrap();
 }
 
 struct FailingAnalyst;

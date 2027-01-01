@@ -103,6 +103,8 @@ pub struct VersionObservation {
     /// None means a successful activity read found no qualifying receipt.
     pub last_seen: Option<DateTime<Utc>>,
     pub observed_releases: Vec<String>,
+    /// More release labels were visible than the bounded read returned.
+    pub observed_releases_truncated: bool,
 }
 
 impl VersionObservation {

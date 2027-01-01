@@ -69,6 +69,7 @@ impl Capabilities {
                 serving,
                 last_seen: None,
                 observed_releases: vec![],
+                observed_releases_truncated: false,
             };
             observation.validate_scope(scope)?;
             let target = &observation.serving.target;
@@ -80,6 +81,7 @@ impl Capabilities {
                     contract_digest: target.digest.clone(),
                 });
                 let releases = self.query(&filter, "SELECT DISTINCT service_version FROM observations WHERE protocol_kind = 'decision.received' AND service_version IS NOT NULL ORDER BY service_version").await?;
+                observation.observed_releases_truncated = releases.truncated;
                 for row in releases.rows {
                     if let Some(EvidenceValue::Text { value }) = row.get("service_version") {
                         observation.observed_releases.push(value.clone());
@@ -118,11 +120,7 @@ impl Capabilities {
         Ok(result)
     }
 
-    pub(crate) fn tools(
-        &self,
-        lease: Arc<dyn ApplicationLease>,
-        turn: &Turn,
-    ) -> Arc<dyn AnalystTools> {
+    pub(crate) fn tools(&self, lease: Arc<dyn ApplicationLease>, turn: &Turn) -> Arc<Tools> {
         Arc::new(Tools {
             caps: self.clone(),
             lease,
@@ -175,6 +173,8 @@ impl Capabilities {
                 lease.record_receipt(seal, &record).await?;
                 Ok(Some(record.receipt))
             }
+            // A conflict proves neither admission nor rejection. Keep only this target pending.
+            Err(AdmissionFailure::Conflict(_)) if recovery => Ok(None),
             Err(AdmissionFailure::Conflict(error)) => Err(error),
             Err(failure) => {
                 if let AdmissionFailure::Rejected(reason) = &failure {
@@ -194,11 +194,12 @@ impl Capabilities {
 
 #[derive(Default)]
 struct Inputs {
+    refreshed_versions: Option<Vec<VersionObservation>>,
     queries: Vec<SavedQuery>,
     artifacts: Vec<String>,
 }
 
-struct Tools {
+pub(crate) struct Tools {
     caps: Capabilities,
     lease: Arc<dyn ApplicationLease>,
     attempt: RoundAttempt,
@@ -209,6 +210,10 @@ struct Tools {
 }
 
 impl Tools {
+    pub(crate) async fn take_refreshed_versions(&self) -> Option<Vec<VersionObservation>> {
+        self.inputs.lock().await.refreshed_versions.take()
+    }
+
     fn scope(&self) -> &AnalysisAuthority {
         &self.attempt.round.run.scope
     }
@@ -253,7 +258,9 @@ impl AnalystTools for Tools {
 
     async fn list_decisions(&self) -> Result<Vec<VersionObservation>, AnalysisError> {
         self.check().await?;
-        self.caps.observations(self.scope()).await
+        let versions = self.caps.observations(self.scope()).await?;
+        self.inputs.lock().await.refreshed_versions = Some(versions.clone());
+        Ok(versions)
     }
 
     async fn get_policy(
@@ -356,7 +363,8 @@ impl AnalystTools for Tools {
                 "submission already pending for target".into(),
             ));
         }
-        let versions = self.list_decisions().await?;
+        // This eligibility read belongs to the seal, not the analyst's assessment.
+        let versions = self.caps.observations(self.scope()).await?;
         if !can_target(
             self.scope(),
             &proposal.target,

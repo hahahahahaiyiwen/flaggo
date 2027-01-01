@@ -228,7 +228,10 @@ impl AnalysisCoordinator {
         let invoke = async {
             let files = lease.filesystem(&attempt).await?;
             let mut session = self.analyst.start_session(run).await?;
-            let report = session.analyze(turn, files, tools).await?;
+            let mut report = session.analyze(turn, files, tools.clone()).await?;
+            if let Some(versions) = tools.take_refreshed_versions().await {
+                report.assessment.versions = versions;
+            }
             let at = caps.clock.now();
             let transition = schedule.after_round(&charged, &report.next, at)?;
             Ok::<_, AnalysisError>((report, transition, at))
