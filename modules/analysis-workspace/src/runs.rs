@@ -142,7 +142,9 @@ impl RunProgress {
         }
         match (&report.next, &transition) {
             (NextStep::Observe { .. }, RoundTransition::WaitUntil(_))
-            | (_, RoundTransition::End(RunEnd::BudgetExhausted)) => {}
+            | (NextStep::Observe { .. }, RoundTransition::End(RunEnd::BudgetExhausted)) => {}
+            (NextStep::Conclude, RoundTransition::End(RunEnd::BudgetExhausted))
+                if completed_at >= run.deadline => {}
             (NextStep::Conclude, RoundTransition::End(RunEnd::Concluded))
                 if completed_at < run.deadline => {}
             _ => return Err(AnalysisError::workspace("inconsistent report transition")),

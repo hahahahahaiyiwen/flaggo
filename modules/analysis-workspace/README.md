@@ -26,8 +26,9 @@ scheduler, admission client or analyst session is required to reopen a workspace
   reuse. Return a completed result or uncertainty, never a second grant for
   an existing reservation. `put_artifact` stores immutable source, result,
   query or evidence bytes under their SHA-256 digest. `read_artifact` verifies
-  those bytes in the claimed workspace. The mutable `/workspace/analysis` and
-  `/workspace/handoffs` directories survive attempts but cannot modify a seal.
+  those bytes in the claimed workspace. Files beneath `/workspace/analysis` and
+  `/workspace/handoffs` survive attempts but cannot modify a seal. The provider
+  reserves the analysis directory itself so an attempt cannot prevent reclaim.
 - Append objective revisions and reports with their source attempts. Commit
   the immutable `CommittedReport`, latest-attempt pointer and next round or
   finish together. An observation stores both its start and its due time.
@@ -43,9 +44,11 @@ scheduler, admission client or analyst session is required to reopen a workspace
   Restore against the recorded digest, and bind each receipt to that digest
   and exact target. Record an identical receipt once; never overwrite a
   conflict. Record definitive rejection separately; denial or uncertainty
-  leaves the seal pending. A new claim recovers the original rules, exact
-  scoped target, proposal ID and attempt even after a new run or objective
-  revision. Do not export claims or epochs to Contract Service.
+  leaves the seal pending. Recovery verifies only unresolved seals; explicit
+  historical lookups still verify the requested record. A new claim recovers
+  the original rules, exact scoped target, proposal ID and attempt even after
+  a new run or objective revision. Do not export claims or epochs to Contract
+  Service.
 
 Locally, `applications/<workspace-hash>` holds a lifetime file lock, a
 checkpoint, immutable artifacts and the agent-visible `files` directory.

@@ -551,14 +551,12 @@ impl ApplicationLease for Lease {
 
     async fn pending(&self) -> Result<Vec<SealedProposal>, AnalysisError> {
         self.read(|state| {
-            let mut pending = Vec::new();
-            for (id, saved) in &state.proposals {
-                let seal = self.session.restore(&state.revisions, id, saved)?;
-                if saved.outcome.is_none() {
-                    pending.push(seal);
-                }
-            }
-            Ok(pending)
+            state
+                .proposals
+                .iter()
+                .filter(|(_, saved)| saved.outcome.is_none())
+                .map(|(id, saved)| self.session.restore(&state.revisions, id, saved))
+                .collect()
         })
     }
 
@@ -597,11 +595,14 @@ impl ApplicationLease for Lease {
 mod tests {
     use super::*;
     use chrono::TimeDelta;
-    use flaggo_analysis_domain::runs::RoundId;
+    use flaggo_analysis_domain::{
+        AnalysisContractIdentity,
+        runs::{Interpretation, RoundId, ServingVersion, TargetedProposal, VersionObservation},
+    };
 
-    #[tokio::test]
-    async fn disk_epoch_and_content_are_rechecked_inside_live_operations() {
-        let directory = tempfile::tempdir().unwrap();
+    async fn start(
+        directory: &tempfile::TempDir,
+    ) -> (Arc<dyn ApplicationLease>, RoundAttempt, PathBuf) {
         let provider = LocalWorkspaceProvider::new(directory.path()).unwrap();
         let scope = AnalysisAuthority::new("tenant".into(), "app".into(), "prod".into()).unwrap();
         let lease = provider.claim(&scope).await.unwrap();
@@ -612,7 +613,7 @@ mod tests {
             .join(workspace_id.trim_start_matches("sha256:"));
         let round = RoundId {
             run: RunId {
-                scope: scope.clone(),
+                scope,
                 workspace_id,
                 run_id: "one".into(),
             },
@@ -634,6 +635,134 @@ mod tests {
             attempt_id: "original".into(),
         };
         lease.reserve_attempt(&attempt).await.unwrap();
+        (lease, attempt, root)
+    }
+
+    #[tokio::test]
+    async fn attempt_cannot_replace_the_analysis_directory_or_prevent_reclaim() {
+        let directory = tempfile::tempdir().unwrap();
+        let (lease, attempt, _) = start(&directory).await;
+        let files = lease.filesystem(&attempt).await.unwrap();
+        let analysis = "/workspace/analysis";
+        let note = "/workspace/analysis/note";
+        files.write_text(note, "keep").await.unwrap();
+        assert!(
+            files
+                .remove("/workspace/analysis/.", true, false)
+                .await
+                .is_err()
+        );
+        assert!(files.rename(analysis, "/workspace/handoffs").await.is_err());
+        assert!(files.write_text(analysis, "replacement").await.is_err());
+        assert!(files.rename(note, analysis).await.is_err());
+        files
+            .rename(note, "/workspace/analysis/saved")
+            .await
+            .unwrap();
+        lease.release().await.unwrap();
+
+        let next = LocalWorkspaceProvider::new(directory.path())
+            .unwrap()
+            .claim(&attempt.round.run.scope)
+            .await
+            .unwrap();
+        let retry = RoundAttempt {
+            attempt_id: "retry".into(),
+            ..attempt
+        };
+        next.reserve_attempt(&retry).await.unwrap();
+        let files = next.filesystem(&retry).await.unwrap();
+        assert_eq!(
+            files.read_text("/workspace/analysis/saved").await.unwrap(),
+            "keep"
+        );
+    }
+
+    #[tokio::test]
+    async fn corrupt_rejected_manifest_does_not_block_another_pending_seal() {
+        let directory = tempfile::tempdir().unwrap();
+        let (lease, attempt, root) = start(&directory).await;
+        let objective = WorkingObjective::revise(
+            None,
+            Ok(None),
+            Interpretation {
+                beneficiary: "sender".into(),
+                desired_outcome: "delivery".into(),
+                direction: "increase".into(),
+                horizon: "1h".into(),
+                measures: vec![],
+                guardrails: vec![],
+                assumptions: vec![],
+                unknowns: vec![],
+                observation_refs: vec![],
+                rationale: "retries".into(),
+            },
+        )
+        .unwrap();
+        lease.record_revision(&attempt, &objective).await.unwrap();
+        let proposal = |id: &str| {
+            let target = AnalysisContractIdentity {
+                scope: lease.claim().scope.clone(),
+                name: "maxRetries".into(),
+                digest: sha256_digest(id.as_bytes()),
+            };
+            ProposalManifest {
+                original: attempt.clone(),
+                proposal_id: id.into(),
+                proposal: TargetedProposal {
+                    target: target.clone(),
+                    rules: serde_json::from_value(serde_json::json!([
+                        {"name":"retry", "when":{"expression":"true"}, "return":{"value":2}}
+                    ]))
+                    .unwrap(),
+                },
+                objective_revision: objective.revision,
+                versions: vec![VersionObservation {
+                    serving: ServingVersion {
+                        target,
+                        active_executable_digest: sha256_digest(b"active"),
+                    },
+                    last_seen: Some(DateTime::UNIX_EPOCH),
+                    observed_releases: vec![],
+                }],
+                queries: vec![],
+                artifact_digests: vec![],
+            }
+        };
+        let rejected = lease.seal(&proposal("p1")).await.unwrap();
+        lease.record_rejection(&rejected, "invalid").await.unwrap();
+        let pending = lease.seal(&proposal("p2")).await.unwrap();
+        let bytes = serde_json::to_vec(&pending.request()).unwrap();
+        lease.release().await.unwrap();
+
+        let corrupt = |seal: &SealedProposal| {
+            fs::write(
+                root.join("artifacts")
+                    .join(seal.digest().trim_start_matches("sha256:")),
+                b"corrupt",
+            )
+            .unwrap();
+        };
+        corrupt(&rejected);
+        let next = LocalWorkspaceProvider::new(directory.path())
+            .unwrap()
+            .claim(&attempt.round.run.scope)
+            .await
+            .unwrap();
+        let recovered = next.pending().await.unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].target(), pending.target());
+        assert_eq!(serde_json::to_vec(&recovered[0].request()).unwrap(), bytes);
+        assert!(next.admission("p1").await.is_err());
+        corrupt(&pending);
+        assert!(next.pending().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn disk_epoch_and_content_are_rechecked_inside_live_operations() {
+        let directory = tempfile::tempdir().unwrap();
+        let (lease, attempt, root) = start(&directory).await;
+        let scope = attempt.round.run.scope.clone();
         let files = lease.filesystem(&attempt).await.unwrap();
         let cell = CellExecution {
             attempt: attempt.clone(),

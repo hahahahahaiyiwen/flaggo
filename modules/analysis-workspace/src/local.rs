@@ -1387,6 +1387,13 @@ impl LocalWorkspaceFileSystem {
             }
         }
         if writing {
+            if matches!(self.access, FileAccess::Application { .. })
+                && relative == Path::new("analysis")
+            {
+                return Err(AnalysisError::workspace(
+                    "the application analysis directory is reserved",
+                ));
+            }
             let first = relative.components().next().and_then(component_text);
             if !matches!(first, Some("analysis" | "handoffs")) || relative.as_os_str().is_empty() {
                 return Err(AnalysisError::workspace(
