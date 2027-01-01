@@ -274,22 +274,9 @@ authorized re-ingestion is required to project them. Materializer decoder
 revision 5 does not claim that existing projection/checkpoint revisions were
 automatically replayed. Keep sealed historical runs unchanged.
 
-Before using a pre-scoped local workspace, stop its writer and explicitly bind
-the historical name-only directory:
-
-```powershell
-$env:FLAGGO_ANALYSIS_WORKSPACE_ROOT = "<existing workspace root>"
-$env:FLAGGO_ANALYSIS_TENANT = "<tenant>"
-$env:FLAGGO_ANALYSIS_APPLICATION = "<application>"
-$env:FLAGGO_ANALYSIS_ENVIRONMENT = "<environment>"
-cargo run -p flaggo-async-analysis -- --bind-legacy-workspace <contractName>
-```
-
-This command runs before any agent/provider initialization. It checks every
-stored cycle's scope, preserves the old directory/workspace ID and exact sealed
-bytes, and records an explicit sidecar binding. It refuses incompatible scopes
-or an existing separate scoped history. Unbound legacy history is never silently
-abandoned. New workspaces use the `flaggo.workspace/v2` full-resource hash domain.
+The [application worker](../../../apps/async-analysis/README.md) uses
+`flaggo.application-workspace/v1` identities. It does not bind or migrate old
+contract-name workspaces. Keep historical directories separate.
 
 ## Compatibility record
 

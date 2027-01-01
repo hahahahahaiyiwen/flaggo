@@ -1,4 +1,4 @@
-//! Deterministic staged scenarios. No local workspace, model or running service.
+//! Deterministic application analysis scenarios. No model or running service.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use flaggo_analysis_application::runs::{
@@ -22,13 +22,17 @@ use std::{collections::VecDeque, sync::Mutex};
 macro_rules! management {
     ($case:literal) => {
         serde_json::from_str::<Value>(include_str!(concat!(
-            "../../../contracts/fixtures/management-v5/",
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contracts/fixtures/management-v5/",
             $case,
             ".json"
         )))
         .unwrap()
     };
 }
+
+#[path = "application_runs/scheduling.rs"]
+mod scheduling;
 
 fn rollout() -> Value {
     serde_json::from_str(include_str!(
@@ -91,6 +95,7 @@ fn version(alias: &str, seen: i64) -> VersionObservation {
             active_executable_digest: entry["activeExecutableDigest"].as_str().unwrap().into(),
         },
         last_seen: Some(hour(seen)),
+        observed_releases_truncated: false,
         observed_releases: corpus["releases"]
             .as_object()
             .unwrap()
@@ -167,8 +172,7 @@ fn observation_wait_resumes_the_same_run_and_cannot_spend_the_next_runs_budget()
     assert_eq!(policy.plan(&idle, hour(2)).unwrap(), RunPlan::Start);
 }
 
-#[test]
-fn successful_intent_reads_establish_or_revise_the_objective_but_failed_reads_do_not() {
+fn interpretation() -> Interpretation {
     let measure = |quantity: &str, unit: &str| Measure {
         population: "interactive logical requests".into(),
         quantity: quantity.into(),
@@ -176,7 +180,7 @@ fn successful_intent_reads_establish_or_revise_the_objective_but_failed_reads_do
         denominator: Some("eligible requests past their completion deadline".into()),
         window: "last complete hour, grouped by release".into(),
     };
-    let inference = Interpretation {
+    Interpretation {
         beneficiary: "interactive callers".into(),
         desired_outcome: "abandonment".into(),
         direction: "decrease".into(),
@@ -187,7 +191,12 @@ fn successful_intent_reads_establish_or_revise_the_objective_but_failed_reads_do
         unknowns: vec!["whether retries caused disconnects".into()],
         observation_refs: vec!["trace-study-1".into()],
         rationale: "Disconnects coincide with retry bursts".into(),
-    };
+    }
+}
+
+#[test]
+fn successful_intent_reads_establish_or_revise_the_objective_but_failed_reads_do_not() {
+    let inference = interpretation();
     let absent = serde_json::from_value(
         management!("objective-absent")["expected"]["body"]["declaration"].clone(),
     )
@@ -204,8 +213,15 @@ fn successful_intent_reads_establish_or_revise_the_objective_but_failed_reads_do
         Interpretation {
             desired_outcome: "completion".into(),
             direction: "increase".into(),
-            measures: vec![measure("successful", "fraction")],
-            guardrails: vec![measure("downstream attempts", "attempts/request")],
+            measures: vec![Measure {
+                quantity: "successful".into(),
+                ..inference.measures[0].clone()
+            }],
+            guardrails: vec![Measure {
+                quantity: "downstream attempts".into(),
+                unit: "attempts/request".into(),
+                ..inference.measures[0].clone()
+            }],
             rationale: "Count each logical request once".into(),
             ..inference.clone()
         },
@@ -601,6 +617,73 @@ fn r1_manifest() -> ProposalManifest {
             dataset_digest: flaggo_analysis_workspace::sha256_digest(b"query-1 results"),
         }],
         artifact_digests: vec![],
+    }
+}
+
+#[tokio::test]
+async fn management_retries_the_sealed_r1_post_only_after_reauthorization() {
+    use axum::{
+        Json, Router,
+        http::{StatusCode, Uri},
+        routing::post,
+    };
+    use flaggo_analysis_application::contract_client::ContractServiceClient;
+    use std::{sync::Arc, time::Duration};
+
+    let seal = SealedProposal::from_manifest(&serde_json::to_vec(&r1_manifest()).unwrap()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let requests = calls.clone();
+    let handler = move |uri: Uri, Json(body): Json<Value>| async move {
+        let mut requests = requests.lock().unwrap();
+        requests.push((uri.to_string(), body));
+        match requests.len() {
+            1 => (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null)),
+            2 => (StatusCode::NOT_FOUND, Json(Value::Null)),
+            3 => (
+                StatusCode::NOT_FOUND,
+                Json(json!({"type":"https://flaggo.dev/problems/resource-not-found","status":404})),
+            ),
+            4 => (StatusCode::FORBIDDEN, Json(Value::Null)),
+            _ => (
+                StatusCode::OK,
+                Json(management!("replay-r1")["expected"]["body"].clone()),
+            ),
+        }
+    };
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(post(handler)))
+            .await
+            .unwrap();
+    });
+    let client = || ContractServiceClient::new(&url, Duration::from_secs(5), scope()).unwrap();
+    let first = client();
+    for _ in 0..2 {
+        assert!(matches!(
+            reconcile(&first, &seal, None).await,
+            Err(AdmissionFailure::Uncertain(_))
+        ));
+    }
+    for worker in [first, client()] {
+        for _ in 0..2 {
+            assert!(matches!(
+                reconcile(&worker, &seal, None).await,
+                Err(AdmissionFailure::Denied)
+            ));
+        }
+    }
+    let record = reconcile(&client(), &seal, None).await.unwrap();
+    assert_eq!(record.manifest_digest, seal.digest());
+    server.abort();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 5);
+    for (path, body) in calls.iter() {
+        assert_eq!(
+            path,
+            management!("admit-r1")["request"]["path"].as_str().unwrap()
+        );
+        assert_eq!(*body, serde_json::to_value(seal.request()).unwrap());
     }
 }
 

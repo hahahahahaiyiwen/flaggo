@@ -10,7 +10,7 @@ filesystem implementation, temporary-file dependency or local UUID allocation.
 
 [`LocalWorkspaceProvider`](src/local/application.rs) implements the
 [`runs`](src/runs.rs) capabilities for the [application lifecycle](../../docs/design/architecture/APPLICATION_ANALYSIS.md#run-and-round-lifecycle).
-The worker's switch from the per-decision cycle API is separate. No catalog,
+No catalog,
 scheduler, admission client or analyst session is required to reopen a workspace.
 
 - One stable workspace ID belongs to `(tenant, application, environment)`.

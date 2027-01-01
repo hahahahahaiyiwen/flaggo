@@ -1,44 +1,21 @@
-use std::{sync::Arc, time::Duration};
-
-use async_trait::async_trait;
-use chrono::{DateTime, Utc};
-use flaggo_analysis_agent::{
-    AgentPool, AgentRunOutcome, AgentSessionSpec, AnalysisCapabilityFactory, AnalysisTask,
-    ObservedWorkspaceFileSystem,
-    context::{analysis_task_prompt, prepare_agent_workspace},
-};
+use chrono::{DateTime, TimeDelta, Utc};
+use flaggo_analysis_agent::adaptive::{Analyst, Turn};
 use flaggo_analysis_domain::{
-    AnalysisContract, AnalysisContractIdentity, AnalysisCycle, AnalysisError, AnalysisProfile,
-    AttemptContext, CandidateRecord, CatalogUpdate, CycleLimits, CycleOutcome,
+    AnalysisAuthority, AnalysisError,
+    runs::{RoundAttempt, RoundId, RunEnd, RunId},
 };
-use flaggo_analysis_workspace::{PrepareCycleResult, WorkspaceLease, WorkspaceProvider};
-use serde::Serialize;
-use serde_json::Value;
-use tokio::sync::{RwLock, watch};
-use tracing::Instrument as _;
+use flaggo_analysis_workspace::runs::{
+    ApplicationLease, ApplicationWorkspaces, OpenRun, RoundTransition, RunSlot,
+};
+use std::{collections::HashSet, num::NonZeroU32, sync::Arc};
+use tokio::sync::watch;
+use tracing::Instrument;
 use uuid::Uuid;
 
-use crate::observability::{AnalysisObservability, CycleObservation, analysis_failure_category};
-
-#[async_trait]
-pub trait ContractService: Send + Sync {
-    async fn list_current_learning_contracts(
-        &self,
-        revision: Option<&str>,
-    ) -> Result<CatalogUpdate, AnalysisError>;
-
-    async fn get_current_contract(
-        &self,
-        resource: &flaggo_contract::ContractResourceId,
-    ) -> Result<Option<AnalysisContract>, AnalysisError>;
-
-    async fn submit_candidate(
-        &self,
-        context: &AttemptContext,
-        rules: Value,
-        analysis_manifest_digest: &str,
-    ) -> Result<CandidateRecord, AnalysisError>;
-}
+use crate::{
+    Capabilities, observability,
+    runs::{ApplicationDiscovery, RunPlan, Schedule},
+};
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
@@ -52,662 +29,237 @@ impl Clock for SystemClock {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CoordinatorConfig {
-    pub supersession_poll_interval: Duration,
-    pub yield_grace_period: Duration,
-    pub analysis_profile: AnalysisProfile,
-    pub cycle_limits: CycleLimits,
-    pub attempt_timeout: Duration,
+    pub schedule: Schedule,
+    pub run_budget: TimeDelta,
+    pub max_attempts: NonZeroU32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum CoordinatorRunOutcome {
-    Idle,
-    NotEligible {
-        contract_name: String,
-        eligible_at: DateTime<Utc>,
-    },
-    Completed {
-        contract_name: String,
-        cycle_id: String,
-        outcome: CycleOutcome,
-    },
-    Recoverable {
-        contract_name: String,
-        cycle_id: String,
-        reason: String,
-        failure_category: &'static str,
-    },
-    Busy {
-        contract_name: String,
-    },
-}
-
-struct CatalogState {
-    revision: Option<String>,
-    contracts: Vec<AnalysisContractIdentity>,
+#[derive(Debug, Eq, PartialEq)]
+pub enum Outcome {
+    Busy,
+    Waiting(DateTime<Utc>),
+    Ended(RunEnd),
+    Retry,
 }
 
 pub struct AnalysisCoordinator {
-    contract_service: Arc<dyn ContractService>,
-    workspace_provider: Arc<dyn WorkspaceProvider>,
-    capabilities: Arc<dyn AnalysisCapabilityFactory>,
-    agent_pool: AgentPool,
-    config: CoordinatorConfig,
-    clock: Arc<dyn Clock>,
-    catalog: RwLock<CatalogState>,
-    observability: AnalysisObservability,
+    pub discovery: Arc<dyn ApplicationDiscovery>,
+    pub workspaces: Arc<dyn ApplicationWorkspaces>,
+    pub analyst: Arc<dyn Analyst>,
+    pub capabilities: Capabilities,
+    pub config: CoordinatorConfig,
 }
 
 impl AnalysisCoordinator {
-    #[must_use]
-    pub fn new(
-        contract_service: Arc<dyn ContractService>,
-        workspace_provider: Arc<dyn WorkspaceProvider>,
-        capabilities: Arc<dyn AnalysisCapabilityFactory>,
-        agent_pool: AgentPool,
-        config: CoordinatorConfig,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
-        Self {
-            contract_service,
-            workspace_provider,
-            capabilities,
-            agent_pool,
-            config,
-            clock,
-            catalog: RwLock::new(CatalogState {
-                revision: None,
-                contracts: Vec::new(),
-            }),
-            observability: AnalysisObservability::new(),
-        }
+    pub async fn run_once(&self) -> Result<Vec<Outcome>, AnalysisError> {
+        let (_sender, stop) = watch::channel(false);
+        self.run_once_until(stop).await
     }
 
-    pub async fn run_once(
-        &self,
-        now: DateTime<Utc>,
-    ) -> Result<CoordinatorRunOutcome, AnalysisError> {
-        self.run_once_internal(now, None).await
-    }
-
+    /// Give every distinct authorized application one turn, even if a peer is unavailable.
     pub async fn run_once_until(
         &self,
-        now: DateTime<Utc>,
-        shutdown: watch::Receiver<bool>,
-    ) -> Result<CoordinatorRunOutcome, AnalysisError> {
-        self.run_once_internal(now, Some(shutdown)).await
-    }
-
-    async fn run_once_internal(
-        &self,
-        now: DateTime<Utc>,
-        shutdown: Option<watch::Receiver<bool>>,
-    ) -> Result<CoordinatorRunOutcome, AnalysisError> {
-        if shutdown.as_ref().is_some_and(|receiver| *receiver.borrow()) {
-            return Ok(CoordinatorRunOutcome::Idle);
+        mut stop: watch::Receiver<bool>,
+    ) -> Result<Vec<Outcome>, AnalysisError> {
+        self.config.schedule.validate()?;
+        if self.config.run_budget <= TimeDelta::zero() {
+            return Err(AnalysisError::InvalidState("nonpositive run budget".into()));
         }
-        self.refresh_catalog().await?;
-        let contracts = self.catalog.read().await.contracts.clone();
-        let mut delayed = None;
-        for catalog_contract in contracts {
-            let Some(contract) = self
-                .contract_service
-                .get_current_contract(&catalog_contract.resource()?)
-                .await?
-            else {
-                continue;
-            };
-            if contract.evidence_sources.is_empty() {
+        let mut seen = HashSet::new();
+        let mut outcomes = Vec::new();
+        let mut failure = None;
+        for scope in self.discovery.applications().await? {
+            if *stop.borrow() {
+                break;
+            }
+            if !seen.insert(scope.clone()) {
                 continue;
             }
-            match self.run_contract(contract, now, shutdown.clone()).await? {
-                outcome @ CoordinatorRunOutcome::NotEligible { .. } => {
-                    delayed.get_or_insert(outcome);
+            let span = tracing::info_span!(target: observability::INSTRUMENTATION_SCOPE,
+                "flaggo.analysis.application", flaggo.tenant = %scope.tenant,
+                flaggo.application = %scope.application, flaggo.environment = %scope.environment);
+            let started = std::time::Instant::now();
+            async {
+                let result = self.process(&scope, &mut stop).await;
+                observability::application(&scope, &result, started.elapsed());
+                match result {
+                    Ok(outcome) => outcomes.push(outcome),
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                    }
                 }
-                CoordinatorRunOutcome::Busy { .. } => {}
-                CoordinatorRunOutcome::Idle => {}
-                outcome => return Ok(outcome),
             }
-        }
-        Ok(delayed.unwrap_or(CoordinatorRunOutcome::Idle))
-    }
-
-    async fn refresh_catalog(&self) -> Result<(), AnalysisError> {
-        let revision = self.catalog.read().await.revision.clone();
-        if let CatalogUpdate::Updated {
-            revision,
-            contracts,
-        } = self
-            .contract_service
-            .list_current_learning_contracts(revision.as_deref())
-            .await?
-        {
-            *self.catalog.write().await = CatalogState {
-                revision: Some(revision),
-                contracts,
-            };
-        }
-        Ok(())
-    }
-
-    async fn run_contract(
-        &self,
-        contract: AnalysisContract,
-        now: DateTime<Utc>,
-        shutdown: Option<watch::Receiver<bool>>,
-    ) -> Result<CoordinatorRunOutcome, AnalysisError> {
-        let mut observation = self.observability.start_cycle(&contract);
-        let span = observation.span();
-        let result = self
-            .run_contract_observed(contract, now, shutdown, &mut observation)
             .instrument(span)
             .await;
-        observation.finish(&result);
+        }
+        failure.map_or(Ok(outcomes), Err)
+    }
+
+    async fn process(
+        &self,
+        scope: &AnalysisAuthority,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Outcome, AnalysisError> {
+        scope
+            .validate()
+            .map_err(|e| AnalysisError::InvalidState(e.to_string()))?;
+        let lease = match self.workspaces.claim(scope).await {
+            Err(AnalysisError::WorkspaceBusy(_)) => return Ok(Outcome::Busy),
+            other => other?,
+        };
+        let result = if lease.claim().scope == *scope {
+            self.advance(&lease, stop).await
+        } else {
+            Err(AnalysisError::workspace("foreign application claim"))
+        };
+        lease.release().await?;
         result
     }
 
-    async fn run_contract_observed(
+    async fn advance(
         &self,
-        contract: AnalysisContract,
-        now: DateTime<Utc>,
-        shutdown: Option<watch::Receiver<bool>>,
-        observation: &mut CycleObservation,
-    ) -> Result<CoordinatorRunOutcome, AnalysisError> {
-        let attempt_id = Uuid::new_v4().to_string();
-        let workspace = match self
-            .workspace_provider
-            .claim(&contract.resource()?, &attempt_id)
-            .await
-        {
-            Ok(workspace) => workspace,
-            Err(AnalysisError::WorkspaceBusy(_)) => {
-                return Ok(CoordinatorRunOutcome::Busy {
-                    contract_name: contract.name,
-                });
-            }
-            Err(error) => return Err(error),
-        };
-        let preparation = workspace
-            .prepare_cycle(&contract, &self.config.analysis_profile, &attempt_id, now)
-            .await?;
-        let preparation = match preparation {
-            PrepareCycleResult::Ready(preparation) => preparation,
-            PrepareCycleResult::NotEligible { eligible_at } => {
-                return Ok(CoordinatorRunOutcome::NotEligible {
-                    contract_name: contract.name,
-                    eligible_at,
-                });
-            }
-        };
-        let cycle = preparation.cycle;
-        // Reconcile sealed admission before agent limits: this creates no session.
-        if workspace.pending_proposal(&cycle.cycle_id).await?.is_some() {
-            return self
-                .execute_attempt(
-                    contract,
-                    workspace,
-                    cycle,
-                    attempt_id,
-                    shutdown,
-                    observation,
-                    tokio::time::Instant::now() + self.config.attempt_timeout,
-                )
-                .await;
-        }
-        let allowance = match workspace
-            .reserve_attempt(
-                &cycle.cycle_id,
-                &attempt_id,
-                &self.config.cycle_limits,
-                self.config.attempt_timeout,
-            )
-            .await
-        {
-            Ok(allowance) => allowance,
-            Err(AnalysisError::LimitExceeded(reason)) => {
-                let outcome = CycleOutcome::Failure { reason };
-                workspace
-                    .complete_cycle(&contract, &cycle.cycle_id, &outcome, self.clock.now())
+        lease: &Arc<dyn ApplicationLease>,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Outcome, AnalysisError> {
+        let scope = &lease.claim().scope;
+        let caps = &self.capabilities;
+        caps.recover(lease.as_ref()).await?;
+        let schedule = &self.config.schedule;
+        let slot = lease.progress().await?.slot;
+        let now = caps.clock.now();
+        let open = match (schedule.plan(&slot, now)?, slot) {
+            (RunPlan::WaitUntil(at), _) => return Ok(Outcome::Waiting(at)),
+            (RunPlan::End(reason), RunSlot::Open(open)) => {
+                lease
+                    .end_without_report(&open.round.run, reason, now)
                     .await?;
-                return Ok(CoordinatorRunOutcome::Completed {
-                    contract_name: contract.name,
-                    cycle_id: cycle.cycle_id,
-                    outcome,
-                });
+                return Ok(Outcome::Ended(reason));
             }
-            Err(error) => return Err(error),
-        };
-        let started = std::time::Instant::now();
-        let result = self
-            .execute_attempt(
-                contract,
-                workspace.clone(),
-                cycle.clone(),
-                attempt_id.clone(),
-                shutdown,
-                observation,
-                tokio::time::Instant::now() + allowance,
-            )
-            .await;
-        workspace
-            .settle_attempt(&cycle.cycle_id, &attempt_id, started.elapsed())
-            .await?;
-        result
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_attempt(
-        &self,
-        contract: AnalysisContract,
-        workspace: Arc<dyn WorkspaceLease>,
-        cycle: AnalysisCycle,
-        attempt_id: String,
-        mut shutdown: Option<watch::Receiver<bool>>,
-        observation: &mut CycleObservation,
-        deadline: tokio::time::Instant,
-    ) -> Result<CoordinatorRunOutcome, AnalysisError> {
-        observation.record_active_attempt(&cycle.cycle_id, &attempt_id);
-        let _active_worker = self.observability.worker_active();
-        let context = AttemptContext::new(&cycle, attempt_id);
-        let tools = self
-            .capabilities
-            .create(context.clone(), contract.clone(), workspace.clone())
-            .await?;
-        let filesystem = workspace
-            .filesystem(&cycle.cycle_id, &context.attempt_id)
-            .await?;
-        if let Some(proposal) = workspace.pending_proposal(&cycle.cycle_id).await? {
-            let submitted = match tools.propose_executable(proposal.rules).await {
-                Ok(_) => true,
-                Err(AnalysisError::Superseded(_)) => false,
-                Err(error) => return Err(error),
-            };
-            let current_digest = self
-                .contract_service
-                .get_current_contract(&contract.resource()?)
-                .await?
-                .map(|current| current.contract_digest);
-            let outcome = if submitted
-                && current_digest.as_deref() == Some(contract.contract_digest.as_str())
-            {
-                let candidate = tools.proposed_candidate().await?.ok_or_else(|| {
-                    AnalysisError::InvalidState("recovered submission has no Candidate".to_owned())
-                })?;
-                CycleOutcome::Candidate { candidate }
-            } else {
-                workspace
-                    .mark_superseding(&cycle.cycle_id, current_digest.as_deref())
-                    .await?;
-                CycleOutcome::Superseded {
-                    replacement_digest: current_digest,
-                }
-            };
-            workspace
-                .complete_cycle(&contract, &cycle.cycle_id, &outcome, self.clock.now())
-                .await?;
-            return Ok(CoordinatorRunOutcome::Completed {
-                contract_name: contract.name,
-                cycle_id: cycle.cycle_id,
-                outcome,
-            });
-        }
-        prepare_agent_workspace(filesystem.as_ref()).await?;
-        let filesystem = Arc::new(ObservedWorkspaceFileSystem::new(
-            filesystem,
-            context.clone(),
-        ));
-        let task = AnalysisTask {
-            prompt: analysis_task_prompt(&context),
-        };
-        let handoff = workspace.latest_handoff(&cycle.cycle_id).await?;
-        let expected_previous = handoff.as_ref().map(|handoff| handoff.attempt_id.clone());
-        let acquisition = tokio::time::timeout_at(
-            deadline,
-            self.agent_pool.acquire(AgentSessionSpec {
-                context: context.clone(),
-                contract: contract.clone(),
-                filesystem,
-                tools: tools.clone(),
-                task: task.clone(),
-                handoff,
-                cycle_limits: self.config.cycle_limits.clone(),
-            }),
-        )
-        .await;
-        let lease = match acquisition {
-            Ok(Ok(lease)) => lease,
-            result => {
-                let (error, failure_category) = match result {
-                    Ok(Err(error)) => {
-                        let category = analysis_failure_category(&error);
-                        (error, category)
-                    }
-                    Err(_) => (
-                        AnalysisError::Agent(
-                            "session creation exceeded attempt allowance".to_owned(),
-                        ),
-                        "timeout",
-                    ),
-                    Ok(Ok(_)) => unreachable!(),
-                };
-                workspace
-                    .record_attempt_failure(
-                        &cycle.cycle_id,
-                        &context.attempt_id,
-                        &error.to_string(),
-                    )
-                    .await?;
-                return Ok(CoordinatorRunOutcome::Recoverable {
-                    contract_name: contract.name,
-                    cycle_id: cycle.cycle_id,
-                    reason: error.to_string(),
-                    failure_category,
-                });
-            }
-        };
-        let result = async {
-        let mut run = Box::pin(lease.run(task));
-        let agent_outcome = loop {
-            tokio::select! {
-                result = &mut run => break result,
-                () = tokio::time::sleep_until(deadline) => {
-                    tools.yield_signal().request_shutdown()?;
-                    lease.request_yield("Attempt execution allowance exhausted; checkpoint and stop.").await?;
-                    lease.close().await?;
-                    workspace.record_attempt_failure(&cycle.cycle_id, &context.attempt_id, "attempt execution allowance exhausted").await?;
-                    return Ok(CoordinatorRunOutcome::Recoverable {
-                        contract_name: contract.name,
-                        cycle_id: cycle.cycle_id,
-                        reason: "attempt execution allowance exhausted".to_owned(),
-                        failure_category: "timeout",
-                    });
-                }
-                () = tokio::time::sleep(self.config.supersession_poll_interval) => {
-                    let current = match self
-                        .contract_service
-                        .get_current_contract(&contract.resource()?)
-                        .await
-                    {
-                        Ok(current) => current,
-                        Err(error) => {
-                            lease.close().await?;
-                            workspace
-                                .record_attempt_failure(
-                                    &cycle.cycle_id,
-                                    &context.attempt_id,
-                                    &error.to_string(),
-                                )
-                                .await?;
-                            return Ok(CoordinatorRunOutcome::Recoverable {
-                                contract_name: contract.name,
-                                cycle_id: cycle.cycle_id,
-                                reason: error.to_string(),
-                                failure_category: analysis_failure_category(&error),
-                            });
-                        }
+            (RunPlan::Resume, RunSlot::Open(open)) => open,
+            (RunPlan::Start, RunSlot::Idle { .. }) => {
+                let open =
+                    OpenRun {
+                        round: RoundId {
+                            run: RunId {
+                                scope: scope.clone(),
+                                workspace_id: lease.claim().workspace_id.clone(),
+                                run_id: Uuid::new_v4().to_string(),
+                            },
+                            number: NonZeroU32::MIN,
+                        },
+                        ready_at: now,
+                        observation_started_at: None,
+                        deadline: now.checked_add_signed(self.config.run_budget).ok_or_else(
+                            || AnalysisError::InvalidState("run deadline overflow".into()),
+                        )?,
+                        remaining_attempts: self.config.max_attempts.get(),
                     };
-                    let current_digest = current.map(|current| current.contract_digest);
-                    if current_digest.as_deref() != Some(contract.contract_digest.as_str()) {
-                        workspace
-                            .mark_superseding(&cycle.cycle_id, current_digest.as_deref())
-                            .await?;
-                        tools
-                            .yield_signal()
-                            .request_contract_superseded(current_digest.clone())?;
-                        lease
-                            .request_yield("The contract digest changed. Checkpoint and stop.")
-                            .await?;
-                        match tokio::time::timeout(self.config.yield_grace_period, &mut run).await {
-                            Ok(Ok(AgentRunOutcome::Superseded)) => {}
-                            Ok(Ok(_)) => {
-                                workspace
-                                    .record_attempt_failure(
-                                        &cycle.cycle_id,
-                                        &context.attempt_id,
-                                        "agent completed without acknowledging the coordinator supersession signal",
-                                    )
-                                    .await?;
-                            }
-                            Ok(Err(_)) => {
-                                workspace
-                                    .record_attempt_failure(
-                                        &cycle.cycle_id,
-                                        &context.attempt_id,
-                                        "agent failed while responding to the coordinator supersession signal",
-                                    )
-                                    .await?;
-                            }
-                            Err(_) => {
-                                workspace
-                                    .record_attempt_failure(
-                                        &cycle.cycle_id,
-                                        &context.attempt_id,
-                                        "agent did not acknowledge supersession within the yield grace period",
-                                    )
-                                    .await?;
-                            }
-                        }
-                        lease.close().await?;
-                        let outcome = CycleOutcome::Superseded {
-                            replacement_digest: current_digest,
-                        };
-                        workspace
-                            .complete_cycle(
-                                &contract,
-                                &cycle.cycle_id,
-                                &outcome,
-                                self.clock.now(),
-                            )
-                            .await?;
-                        return Ok(CoordinatorRunOutcome::Completed {
-                            contract_name: contract.name,
-                            cycle_id: cycle.cycle_id,
-                            outcome,
-                        });
-                    }
-                }
-                () = wait_for_shutdown(&mut shutdown) => {
-                    tools.yield_signal().request_shutdown()?;
-                    lease
-                        .request_yield(
-                            "The service is shutting down. Commit a checkpoint and hand off.",
-                        )
-                        .await?;
-                    match tokio::time::timeout(self.config.yield_grace_period, &mut run).await {
-                        Ok(result) => break result,
-                        Err(_) => {
-                            let reason =
-                                "service shutdown interrupted the attempt after its yield grace period";
-                            workspace
-                                .record_attempt_failure(
-                                    &cycle.cycle_id,
-                                    &context.attempt_id,
-                                    reason,
-                                )
-                                .await?;
-                            lease.close().await?;
-                            return Ok(CoordinatorRunOutcome::Recoverable {
-                                contract_name: contract.name,
-                                cycle_id: cycle.cycle_id,
-                                reason: reason.to_owned(),
-                                failure_category: "timeout",
-                            });
-                        }
-                    }
-                }
+                lease.open(open.clone()).await?;
+                open
+            }
+            _ => {
+                return Err(AnalysisError::InvalidState(
+                    "inconsistent schedule plan".into(),
+                ));
             }
         };
-
-        let agent_outcome = match agent_outcome {
-            Ok(AgentRunOutcome::Handoff { summary, metadata }) => {
-                workspace
-                    .record_handoff(&cycle.cycle_id, &context.attempt_id, &summary, metadata, expected_previous.as_deref())
-                    .await?;
-                lease.close().await?;
-                return Ok(CoordinatorRunOutcome::Recoverable {
-                    contract_name: contract.name,
-                    cycle_id: cycle.cycle_id,
-                    reason: "agent committed a handoff checkpoint".to_owned(),
-                    failure_category: "internal",
-                });
-            }
-            Err(error) => {
-                workspace
-                    .record_attempt_failure(
-                        &cycle.cycle_id,
-                        &context.attempt_id,
-                        &error.to_string(),
-                    )
-                    .await?;
-                lease.close().await?;
-                return Ok(CoordinatorRunOutcome::Recoverable {
-                    contract_name: contract.name,
-                    cycle_id: cycle.cycle_id,
-                    reason: error.to_string(),
-                    failure_category: analysis_failure_category(&error),
-                });
-            }
-            Ok(outcome) => outcome,
+        let budget = (open.deadline - now)
+            .to_std()
+            .map_err(|e| AnalysisError::InvalidState(e.to_string()))?;
+        let reason = tokio::select! {
+            biased;
+            _ = async { let _ = stop.wait_for(|stopping| *stopping).await; } => RunEnd::Interrupted,
+            _ = tokio::time::sleep(budget) => RunEnd::BudgetExhausted,
+            result = self.round(lease, &open) => return result,
         };
-
-        let current = match self
-            .contract_service
-            .get_current_contract(&contract.resource()?)
-            .await
-        {
-            Ok(current) => current,
-            Err(error) => {
-                workspace
-                    .record_attempt_failure(
-                        &cycle.cycle_id,
-                        &context.attempt_id,
-                        &error.to_string(),
-                    )
-                    .await?;
-                lease.close().await?;
-                return Ok(CoordinatorRunOutcome::Recoverable {
-                    contract_name: contract.name,
-                    cycle_id: cycle.cycle_id,
-                    reason: error.to_string(),
-                    failure_category: analysis_failure_category(&error),
-                });
-            }
+        let at = if reason == RunEnd::Interrupted {
+            caps.clock.now()
+        } else {
+            open.deadline
         };
-        let current_digest = current.map(|current| current.contract_digest);
-        if current_digest.as_deref() != Some(contract.contract_digest.as_str()) {
-            workspace
-                .mark_superseding(&cycle.cycle_id, current_digest.as_deref())
-                .await?;
-            lease.close().await?;
-            let outcome = CycleOutcome::Superseded {
-                replacement_digest: current_digest,
-            };
-            workspace
-                .complete_cycle(&contract, &cycle.cycle_id, &outcome, self.clock.now())
-                .await?;
-            return Ok(CoordinatorRunOutcome::Completed {
-                contract_name: contract.name,
-                cycle_id: cycle.cycle_id,
-                outcome,
-            });
-        }
-
-        let completed_without_candidate = match &agent_outcome {
-            AgentRunOutcome::NoChange { .. } => Some("no change"),
-            AgentRunOutcome::NoCandidate { .. } => Some("no Candidate"),
-            _ => None,
-        };
-        if let Some(reported_outcome) = completed_without_candidate {
-            let invalid = if tools.proposed_candidate().await?.is_some() {
-                Some(format!(
-                    "agent reported {reported_outcome} after a successful proposal tool call"
-                ))
-            } else {
-                None
-            };
-            if let Some(message) = invalid {
-                let error = AnalysisError::InvalidState(message);
-                workspace
-                    .record_attempt_failure(
-                        &cycle.cycle_id,
-                        &context.attempt_id,
-                        &error.to_string(),
-                    )
-                    .await?;
-                lease.close().await?;
-                return Ok(CoordinatorRunOutcome::Recoverable {
-                    contract_name: contract.name,
-                    cycle_id: cycle.cycle_id,
-                    reason: error.to_string(),
-                    failure_category: "integrity",
-                });
-            }
-        }
-
-        let outcome = match agent_outcome {
-            AgentRunOutcome::Candidate => {
-                let candidate = tools.proposed_candidate().await?.ok_or_else(|| {
-                    AnalysisError::InvalidState(
-                        "agent reported a Candidate without a successful proposal tool call"
-                            .to_owned(),
-                    )
-                })?;
-                CycleOutcome::Candidate { candidate }
-            }
-            AgentRunOutcome::NoChange { reason } => CycleOutcome::NoChange { reason },
-            AgentRunOutcome::NoCandidate { reason } => CycleOutcome::NoCandidate { reason },
-            AgentRunOutcome::Reject { .. } => return Err(AnalysisError::InvalidState(
-                "provider must normalize workflow rejection to a generic completion".to_owned(),
-            )),
-            AgentRunOutcome::Failure { reason } => CycleOutcome::Failure { reason },
-            AgentRunOutcome::Superseded => {
-                let error = AnalysisError::InvalidState(
-                    "agent reported supersession without a coordinator supersession signal"
-                        .to_owned(),
-                );
-                workspace
-                    .record_attempt_failure(
-                        &cycle.cycle_id,
-                        &context.attempt_id,
-                        &error.to_string(),
-                    )
-                    .await?;
-                lease.close().await?;
-                return Ok(CoordinatorRunOutcome::Recoverable {
-                    contract_name: contract.name,
-                    cycle_id: cycle.cycle_id,
-                    reason: error.to_string(),
-                    failure_category: "integrity",
-                });
-            }
-            AgentRunOutcome::Handoff { .. } => unreachable!("handoff returned above"),
-        };
-        lease.close().await?;
-        workspace
-            .complete_cycle(&contract, &cycle.cycle_id, &outcome, self.clock.now())
+        lease
+            .end_without_report(&open.round.run, reason, at)
             .await?;
-        Ok(CoordinatorRunOutcome::Completed {
-            contract_name: contract.name,
-            cycle_id: cycle.cycle_id,
-            outcome,
-        })
-        }.await;
-        lease.close().await?;
-        result
+        Ok(Outcome::Ended(reason))
     }
-}
 
-async fn wait_for_shutdown(shutdown: &mut Option<watch::Receiver<bool>>) {
-    let Some(shutdown) = shutdown else {
-        std::future::pending::<()>().await;
-        return;
-    };
-    while !*shutdown.borrow() {
-        if shutdown.changed().await.is_err() {
-            return;
+    async fn round(
+        &self,
+        lease: &Arc<dyn ApplicationLease>,
+        open: &OpenRun,
+    ) -> Result<Outcome, AnalysisError> {
+        let run = &open.round.run;
+        let scope = &run.scope;
+        let caps = &self.capabilities;
+        let schedule = &self.config.schedule;
+        // A failed refresh is neither an absent declaration nor a silent version.
+        let declaration = caps.catalog.declaration(scope).await?;
+        let versions = caps.observations(scope).await?;
+        let now = caps.clock.now();
+        if now >= open.deadline {
+            lease
+                .end_without_report(run, RunEnd::BudgetExhausted, now)
+                .await?;
+            return Ok(Outcome::Ended(RunEnd::BudgetExhausted));
+        }
+        let attempt = RoundAttempt {
+            round: open.round.clone(),
+            attempt_id: Uuid::new_v4().to_string(),
+        };
+        let charged = lease.reserve_attempt(&attempt).await?;
+        let turn = Turn {
+            attempt: attempt.clone(),
+            declaration,
+            versions,
+            now,
+            remaining: open.deadline - now,
+            remaining_attempts: charged.remaining_attempts,
+            actual_wait: open.actual_wait(now),
+            minimum_delay: schedule.minimum_delay,
+            maximum_delay: schedule.maximum_delay,
+            default_delay: schedule.default_delay,
+        };
+        let span = tracing::info_span!(target: observability::INSTRUMENTATION_SCOPE,
+            "flaggo.analysis.round", flaggo.analysis.run.id = %run.run_id,
+            flaggo.analysis.round = open.round.number.get(), flaggo.analysis.attempt.id = %attempt.attempt_id);
+        let tools = caps.tools(lease.clone(), &turn);
+        let invoke = async {
+            let files = lease.filesystem(&attempt).await?;
+            let mut session = self.analyst.start_session(run).await?;
+            let mut report = session.analyze(turn, files, tools.clone()).await?;
+            if let Some(versions) = tools.take_refreshed_versions().await {
+                report.assessment.versions = versions;
+            }
+            let at = caps.clock.now();
+            let transition = schedule.after_round(&charged, &report.next, at)?;
+            Ok::<_, AnalysisError>((report, transition, at))
+        };
+        match invoke.instrument(span).await {
+            Ok((report, transition, at)) => {
+                lease
+                    .commit_round(&attempt, &report, transition.clone(), at)
+                    .await?;
+                Ok(match transition {
+                    RoundTransition::WaitUntil(at) => Outcome::Waiting(at),
+                    RoundTransition::End(reason) => Outcome::Ended(reason),
+                })
+            }
+            Err(error) => {
+                lease
+                    .record_failure(&attempt, observability::analysis_failure_category(&error))
+                    .await?;
+                let now = caps.clock.now();
+                if charged.remaining_attempts == 0 || now >= charged.deadline {
+                    lease
+                        .end_without_report(run, RunEnd::BudgetExhausted, now)
+                        .await?;
+                    return Ok(Outcome::Ended(RunEnd::BudgetExhausted));
+                }
+                tracing::warn!(target: observability::INSTRUMENTATION_SCOPE, {flaggo.failure.category = observability::analysis_failure_category(&error)}, "Round attempt failed");
+                Ok(Outcome::Retry)
+            }
         }
     }
 }

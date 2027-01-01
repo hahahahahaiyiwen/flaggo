@@ -1,26 +1,25 @@
 use std::{error::Error, future::Future, io, sync::Arc};
 
-use flaggo_analysis_agent::workflow::WorkflowAgentProvider;
-use flaggo_analysis_agent::{AgentPool, AgentProvider};
+use flaggo_analysis_agent::adaptive::Analyst;
+use flaggo_analysis_application::Capabilities;
 use flaggo_analysis_workspace::LocalWorkspaceProvider;
 use flaggo_evidence_store::{EvidenceQueryLimits, SqliteEvidenceAnalysisStore};
 use tokio::{
-    sync::watch,
+    sync::{Semaphore, watch},
     task::JoinSet,
     time::{MissedTickBehavior, interval},
 };
 
 use crate::{
-    AnalysisCoordinator, CoordinatorConfig, CoordinatorRunOutcome, SystemClock,
+    AnalysisCoordinator, SystemClock,
     config::AnalysisServiceConfig,
     contract_client::ContractServiceClient,
-    local_capabilities::LocalCapabilityFactory,
     observability::{INSTRUMENTATION_SCOPE, analysis_failure_category},
 };
 
 pub async fn run_analysis_service<F, P>(
     config: &AnalysisServiceConfig,
-    provider: Arc<dyn AgentProvider>,
+    provider: Arc<dyn Analyst>,
     shutdown_signal: F,
     provider_shutdown: P,
 ) -> Result<(), Box<dyn Error>>
@@ -28,57 +27,50 @@ where
     F: Future<Output = io::Result<()>>,
     P: Future<Output = Result<(), Box<dyn Error>>>,
 {
-    let contract_service = Arc::new(ContractServiceClient::new(
-        &config.contract_service_url,
-        config.catalog_url.as_deref(),
-        config.query_timeout,
-        config.resource_scope.clone(),
-    )?);
-    let scope = &config.resource_scope;
-    let authority = flaggo_evidence_store::AuthorityScope::new(
-        scope.tenant.clone(),
-        scope.application.clone(),
-        scope.environment.clone(),
-    )?;
-    let evidence_store = Arc::new(
-        SqliteEvidenceAnalysisStore::connect(
-            &config.database_url,
-            authority,
-            config.telemetry_grants.clone(),
-        )
-        .await?,
-    );
     let workspace_provider = Arc::new(LocalWorkspaceProvider::new(&config.workspace_root)?);
-    let clock = Arc::new(SystemClock);
-    let capabilities = Arc::new(LocalCapabilityFactory::new(
-        contract_service.clone(),
-        evidence_store.clone(),
-        EvidenceQueryLimits {
-            max_rows: config.query_max_rows,
-            max_bytes: config.query_max_bytes,
-            timeout: config.query_timeout,
-        },
-        clock.clone(),
-        config.python.clone(),
-        workspace_provider.as_ref().clone(),
-    ));
-    let coordinator = Arc::new(AnalysisCoordinator::new(
-        contract_service,
-        workspace_provider,
-        capabilities,
-        AgentPool::new(
-            Arc::new(WorkflowAgentProvider::new(provider, config.general_profile)),
-            config.max_agents,
-        ),
-        CoordinatorConfig {
-            supersession_poll_interval: config.poll_interval,
-            yield_grace_period: config.yield_grace_period,
-            analysis_profile: flaggo_analysis_agent::context::analysis_profile(),
-            cycle_limits: config.cycle_limits.clone(),
-            attempt_timeout: config.run_timeout,
-        },
-        clock,
-    ));
+    let mut stores = Vec::new();
+    let mut coordinators = Vec::new();
+    for grant in &config.applications {
+        let scope = &grant.scope;
+        let contract_service = Arc::new(ContractServiceClient::new(
+            &config.contract_service_url,
+            config.query_timeout,
+            scope.clone(),
+        )?);
+        let authority = flaggo_evidence_store::AuthorityScope::new(
+            scope.tenant.clone(),
+            scope.application.clone(),
+            scope.environment.clone(),
+        )?;
+        let evidence_store = Arc::new(
+            SqliteEvidenceAnalysisStore::connect(
+                &config.database_url,
+                authority,
+                grant.telemetry_grants.clone(),
+            )
+            .await?,
+        );
+        let capabilities = Capabilities {
+            catalog: contract_service.clone(),
+            admission: contract_service.clone(),
+            evidence: evidence_store.clone(),
+            limits: EvidenceQueryLimits {
+                max_rows: config.query_max_rows,
+                max_bytes: config.query_max_bytes,
+                timeout: config.query_timeout,
+            },
+            clock: Arc::new(SystemClock),
+            python: Arc::new(config.python.clone()),
+        };
+        stores.push(evidence_store);
+        coordinators.push(AnalysisCoordinator {
+            discovery: contract_service,
+            workspaces: workspace_provider.clone(),
+            capabilities,
+            analyst: provider.clone(),
+            config: config.coordinator.clone(),
+        });
+    }
 
     tracing::event!(
         target: INSTRUMENTATION_SCOPE,
@@ -92,9 +84,13 @@ where
 
     let (shutdown_sender, shutdown_receiver) = watch::channel(false);
     let mut workers = JoinSet::new();
-    for _ in 0..config.max_agents.get() {
+    let capacity = Arc::new(Semaphore::new(
+        config.max_agents.get().min(coordinators.len()),
+    ));
+    for coordinator in coordinators {
         workers.spawn(run_worker(
-            Arc::clone(&coordinator),
+            coordinator,
+            capacity.clone(),
             config.poll_interval,
             shutdown_receiver.clone(),
         ));
@@ -146,7 +142,9 @@ where
         }
     }
     let provider_result = provider_shutdown.await;
-    evidence_store.close().await;
+    for store in stores {
+        store.close().await;
+    }
     provider_result?;
     tracing::event!(
         target: INSTRUMENTATION_SCOPE,
@@ -161,7 +159,8 @@ where
 }
 
 async fn run_worker(
-    coordinator: Arc<AnalysisCoordinator>,
+    coordinator: AnalysisCoordinator,
+    capacity: Arc<Semaphore>,
     poll_interval: std::time::Duration,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -175,13 +174,8 @@ async fn run_worker(
                 }
             }
             _ = work.tick() => {
-                match coordinator
-                    .run_once_until(chrono::Utc::now(), shutdown.clone())
-                    .await
-                {
-                    Ok(CoordinatorRunOutcome::Idle) => {}
-                    Ok(_) => {}
-                    Err(error) => {
+                let Ok(_permit) = capacity.acquire().await else { return };
+                if let Err(error) = coordinator.run_once_until(shutdown.clone()).await {
                         tracing::event!(
                             target: INSTRUMENTATION_SCOPE,
                             tracing::Level::WARN,
@@ -192,7 +186,6 @@ async fn run_worker(
                             },
                             "Async Analysis polling attempt failed"
                         );
-                    }
                 }
                 if *shutdown.borrow() {
                     return;

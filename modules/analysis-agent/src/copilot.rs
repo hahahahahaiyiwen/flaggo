@@ -32,7 +32,9 @@ use github_copilot_sdk::{
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
+mod application;
 pub mod tools;
+pub use application::CopilotAnalyst;
 
 use tools::{available_tools, copilot_tools, is_analysis_permission};
 
@@ -302,10 +304,22 @@ fn session_config(
     filesystem: Arc<dyn SessionFsProvider>,
     tools: Arc<dyn AnalysisTools>,
 ) -> SessionConfig {
-    let mut config = SessionConfig::default()
+    let config = SessionConfig::default()
         .approve_permissions_if(is_analysis_permission)
         .with_session_fs_provider(filesystem)
         .with_tools(copilot_tools(tools));
+    let mut config = configure_session(config, inference, system_message, available_tools);
+    config.enable_skills = Some(true);
+    config.skill_directories = Some(vec![skill_directory.to_path_buf()]);
+    config
+}
+
+fn configure_session(
+    mut config: SessionConfig,
+    inference: &CopilotInferenceConfig,
+    system_message: &str,
+    available_tools: Vec<String>,
+) -> SessionConfig {
     match inference {
         CopilotInferenceConfig::GitHub { model, .. } => {
             apply_model_selection(&mut config, model.as_deref());
@@ -327,8 +341,7 @@ fn session_config(
     }
     config.client_name = Some("flaggo-async-analysis".to_owned());
     config.available_tools = Some(available_tools);
-    config.enable_skills = Some(true);
-    config.skill_directories = Some(vec![skill_directory.to_path_buf()]);
+    config.enable_skills = Some(false);
     config.enable_config_discovery = Some(false);
     config.enable_on_demand_instruction_discovery = Some(false);
     config.enable_file_hooks = Some(false);

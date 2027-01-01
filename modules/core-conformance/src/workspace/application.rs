@@ -190,6 +190,7 @@ pub async fn rollout_recovery(fixture: &impl ApplicationFixture) {
         },
         last_seen: Some(open.ready_at),
         observed_releases: vec!["A".into()],
+        observed_releases_truncated: false,
     };
     let mut manifest = ProposalManifest {
         original: original.clone(),

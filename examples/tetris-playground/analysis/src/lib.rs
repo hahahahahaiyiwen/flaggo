@@ -1,20 +1,16 @@
 mod evidence;
-mod exit_scenario;
-
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use flaggo_analysis_agent::{
-    AgentProvider, AgentRunOutcome, AgentSession, AgentSessionSpec, AnalysisRunStatus,
-    AnalysisTask, AnalysisTools,
-    context::ANALYSIS_FINDINGS_PATH,
-    workflow::{WorkflowMetadata, WorkflowState, work_state},
+use flaggo_analysis_agent::adaptive::{Analyst, AnalystSession, AnalystTools, Turn};
+use flaggo_analysis_domain::{
+    AnalysisError,
+    runs::{
+        Assessment, Interpretation, Judgment, Measure, NextStep, RoundReport, RunId,
+        TargetedProposal,
+    },
 };
-use flaggo_analysis_domain::AnalysisError;
-use flaggo_analysis_workspace::sha256_digest;
+use flaggo_analysis_workspace::WorkspaceFileSystem;
 use serde_json::{Value, json};
 
 use evidence::analyze_evidence;
@@ -38,166 +34,128 @@ pub struct TetrisPlaygroundAgentProvider {
 }
 
 #[async_trait]
-impl AgentProvider for TetrisPlaygroundAgentProvider {
-    async fn start_session(
-        &self,
-        specification: AgentSessionSpec,
-    ) -> Result<Arc<dyn AgentSession>, AnalysisError> {
-        if specification.contract.name != CONTRACT_NAME {
-            return Err(AnalysisError::Agent(format!(
-                "the Tetris playground provider only supports '{CONTRACT_NAME}'"
-            )));
-        }
-        Ok(Arc::new(TetrisPlaygroundAgentSession {
+impl Analyst for TetrisPlaygroundAgentProvider {
+    async fn start_session(&self, _: &RunId) -> Result<Box<dyn AnalystSession>, AnalysisError> {
+        Ok(Box::new(Self {
             exit_scenario: self.exit_scenario,
-            current: work_state(specification.handoff.as_ref())?,
-            directory: format!(
-                "/workspace/analysis/attempts/{}",
-                specification.context.attempt_id
-            ),
-            tools: specification.tools,
-            filesystem: specification.filesystem,
-            yield_requested: AtomicBool::new(false),
         }))
     }
 }
 
-struct TetrisPlaygroundAgentSession {
-    exit_scenario: bool,
-    current: Option<WorkflowMetadata>,
-    directory: String,
-    tools: Arc<dyn AnalysisTools>,
-    filesystem: Arc<dyn flaggo_analysis_workspace::WorkspaceFileSystem>,
-    yield_requested: AtomicBool,
+async fn read_evidence(
+    tools: &dyn flaggo_analysis_agent::adaptive::ScopedSql,
+    page_size: u32,
+) -> Result<(evidence::EvidenceAnalysis, Vec<String>), AnalysisError> {
+    let mut rows = Vec::new();
+    let mut observation_refs = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let page = tools.query(&format!(
+                "{EVIDENCE_QUERY} AND observation_sequence > {cursor} ORDER BY observation_sequence LIMIT {page_size}"
+            )).await?;
+        if page["truncated"] == true {
+            return Err(AnalysisError::Evidence(
+                "truncated demo evidence page".into(),
+            ));
+        }
+        observation_refs.push(
+            page["queryId"]
+                .as_str()
+                .ok_or_else(|| AnalysisError::Evidence("missing query ID".into()))?
+                .to_owned(),
+        );
+        let page = decode_query_page(page)?;
+        match append_evidence_page(&mut rows, &page, cursor, page_size)? {
+            Some(next) => cursor = next,
+            None => break,
+        }
+    }
+    let analysis = analyze_evidence(&json!({"rows": rows}))?;
+    Ok((analysis, observation_refs))
 }
 
 #[async_trait]
-impl AgentSession for TetrisPlaygroundAgentSession {
-    async fn run(&self, _task: AnalysisTask) -> Result<AgentRunOutcome, AnalysisError> {
-        if let Some(outcome) = self.yield_outcome().await? {
-            return Ok(outcome);
-        }
-        if let Some(draft) = self
-            .current
-            .as_ref()
-            .filter(|metadata| metadata.outcome == WorkflowState::DraftReady)
-        {
-            return self.review(draft).await;
-        }
-        if self.exit_scenario
-            && let Some(draft) = self.current.as_ref()
-        {
-            return self.revise_exit_draft(draft).await;
-        }
-        let page_size = evidence_page_size(&self.tools.describe().await?)?;
-        let mut rows = Vec::new();
-        let mut query_paths = Vec::new();
-        let mut cursor = 0;
-        loop {
-            if let Some(outcome) = self.yield_outcome().await? {
-                return Ok(outcome);
-            }
-            let page = self
-                .tools
-                .run_sql(
-                    &format!(
-                        "{EVIDENCE_QUERY} AND observation_sequence > {cursor} \
-                     ORDER BY observation_sequence LIMIT {page_size}"
-                    ),
-                    Some(page_size),
-                )
-                .await?;
-            let result_path = page
-                .get("resultPath")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    AnalysisError::Evidence("query has no saved result path".to_owned())
-                })?;
-            let saved = self
-                .filesystem
-                .read_text(&format!("/workspace/analysis/{result_path}"))
-                .await?;
-            query_paths.push(result_path.to_owned());
-            let page = serde_json::from_str(&saved).map_err(|error| {
-                AnalysisError::Evidence(format!("invalid saved query result: {error}"))
-            })?;
-            let page = decode_query_page(page)?;
-            match append_evidence_page(&mut rows, &page, cursor, page_size)? {
-                Some(next) => cursor = next,
-                None => break,
-            }
-        }
-        let evidence = json!({"rows": rows});
-        let analysis = analyze_evidence(&evidence)?;
-        self.filesystem
-            .write_text(ANALYSIS_FINDINGS_PATH, &analysis.findings)
+impl AnalystSession for TetrisPlaygroundAgentProvider {
+    async fn analyze(
+        &mut self,
+        turn: Turn,
+        files: Arc<dyn WorkspaceFileSystem>,
+        tools: Arc<dyn AnalystTools>,
+    ) -> Result<RoundReport, AnalysisError> {
+        let page_size = evidence_page_size(&tools.describe().await?)?;
+        let (analysis, observation_refs) = read_evidence(tools.as_ref(), page_size).await?;
+        files
+            .write_text("/workspace/analysis/findings.md", &analysis.findings)
             .await?;
-        if let Some(outcome) = self.yield_outcome().await? {
-            return Ok(outcome);
-        }
-        match analysis.proposal {
-            Ok(rules) => {
+        let targets: Vec<_> = turn
+            .versions
+            .iter()
+            .filter(|v| v.serving.target.name == CONTRACT_NAME)
+            .collect();
+        let mut judgment = Judgment::InsufficientEvidence;
+        // The demo estimator pools a single definition. Never redirect mixed-version evidence.
+        if let ([version], Ok(rules)) = (targets.as_slice(), analysis.proposal)
+            && version.active_at(turn.now)
+        {
+            let target = &version.serving.target;
+            let policy = tools.get_policy(target).await?;
+            let proposal = TargetedProposal {
+                target: target.clone(),
+                rules: serde_json::from_value(rules)
+                    .map_err(|e| AnalysisError::Agent(e.to_string()))?,
+            };
+            judgment = Judgment::Retain;
+            if policy.rules != proposal.rules {
                 if self.exit_scenario {
-                    return self.prepare_exit_draft(&query_paths).await;
+                    let result = tools.run_python(&format!("coverage-{}", turn.attempt.attempt_id),
+                        "print(sql(\"SELECT COUNT(*) AS n FROM observations WHERE protocol_kind = 'decision.received'\")['rows'][0]['n'])").await?;
+                    if result["status"] != "succeeded"
+                        || !result["output"]
+                            .as_str()
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .is_some_and(|n| n > 0)
+                    {
+                        return Err(AnalysisError::Evidence(
+                            "missing demo decision receipts".into(),
+                        ));
+                    }
                 }
-                self.filesystem
-                    .create_directory(&self.directory, true)
+                tools
+                    .revise_objective(Interpretation {
+                        beneficiary: "players".into(),
+                        desired_outcome: "balanced challenge".into(),
+                        direction: "increase".into(),
+                        horizon: "play session".into(),
+                        measures: vec![Measure {
+                            population: "complete episodes".into(),
+                            quantity: "balanced play time".into(),
+                            unit: "fraction".into(),
+                            denominator: Some("active play time".into()),
+                            window: "episode".into(),
+                        }],
+                        guardrails: vec![],
+                        assumptions: vec!["single demo binding".into()],
+                        unknowns: vec![],
+                        observation_refs: observation_refs.clone(),
+                        rationale: analysis.findings.clone(),
+                    })
                     .await?;
-                let evidence_path = format!("{}/evidence.json", self.directory);
-                let proposal_path = format!("{}/proposal.json", self.directory);
-                let proposal = serde_json::to_string_pretty(&json!({
-                    "rules": rules,
-                    "method": "Reproduce the deterministic Tetris evidence analysis against the saved evidence before admission."
-                })).map_err(|error| AnalysisError::Agent(error.to_string()))?;
-                self.filesystem
-                    .write_text(&evidence_path, &evidence.to_string())
-                    .await?;
-                self.filesystem
-                    .write_text(&proposal_path, &proposal)
-                    .await?;
-                let metadata = WorkflowMetadata {
-                    outcome: WorkflowState::DraftReady,
-                    proposal_path: proposal_path
-                        .trim_start_matches("/workspace/analysis/")
-                        .to_owned(),
-                    proposal_digest: sha256_digest(proposal.as_bytes()),
-                    evidence_paths: vec![
-                        evidence_path
-                            .trim_start_matches("/workspace/analysis/")
-                            .to_owned(),
-                    ],
-                    evidence_digests: std::collections::BTreeMap::from([(
-                        evidence_path
-                            .trim_start_matches("/workspace/analysis/")
-                            .to_owned(),
-                        sha256_digest(evidence.to_string().as_bytes()),
-                    )]),
-                    revision: self
-                        .current
-                        .as_ref()
-                        .map_or(0, |metadata| metadata.revision + 1),
-                    review_path: None,
-                };
-                Ok(AgentRunOutcome::Handoff {
-                    summary: "Tetris draft and saved evidence are ready for independent review"
-                        .to_owned(),
-                    metadata: Some(
-                        serde_json::to_value(metadata)
-                            .map_err(|error| AnalysisError::Agent(error.to_string()))?,
-                    ),
-                })
+                tools.propose_executable(proposal).await?;
+                judgment = Judgment::ChangeWarranted;
             }
-            Err(reason) => Ok(AgentRunOutcome::NoCandidate { reason }),
         }
-    }
-
-    async fn request_yield(&self, _reason: &str) -> Result<(), AnalysisError> {
-        self.yield_requested.store(true, Ordering::Release);
-        Ok(())
-    }
-
-    async fn close(&self) -> Result<(), AnalysisError> {
-        Ok(())
+        Ok(RoundReport {
+            assessment: Assessment {
+                judgment,
+                versions: turn.versions,
+                observation_refs,
+                measurements: vec![],
+                rationale: analysis.findings,
+                uncertainty: "Demo episodes only".into(),
+                expected_effect: "More balanced play time".into(),
+            },
+            next: NextStep::Conclude,
+        })
     }
 }
 
@@ -293,94 +251,6 @@ fn append_evidence_page(
     }
     rows.extend(page.iter().cloned());
     Ok((page.len() == page_size as usize).then_some(cursor))
-}
-
-impl TetrisPlaygroundAgentSession {
-    async fn review(&self, draft: &WorkflowMetadata) -> Result<AgentRunOutcome, AnalysisError> {
-        let evidence_path = draft.evidence_paths.first().ok_or_else(|| {
-            AnalysisError::InvalidState("Tetris draft has no saved evidence".to_owned())
-        })?;
-        let evidence: Value = serde_json::from_str(
-            &self
-                .filesystem
-                .read_text(&format!("/workspace/analysis/{evidence_path}"))
-                .await?,
-        )
-        .map_err(|error| AnalysisError::InvalidState(error.to_string()))?;
-        let proposal: Value = serde_json::from_str(
-            &self
-                .filesystem
-                .read_text(&format!("/workspace/analysis/{}", draft.proposal_path))
-                .await?,
-        )
-        .map_err(|error| AnalysisError::InvalidState(error.to_string()))?;
-        let analysis = analyze_evidence(&evidence)?;
-        let approved = analysis
-            .proposal
-            .as_ref()
-            .is_ok_and(|rules| proposal["rules"] == *rules);
-        self.filesystem
-            .create_directory(&self.directory, true)
-            .await?;
-        let review_path = format!("{}/review.json", self.directory);
-        self.filesystem
-            .write_text(
-                &review_path,
-                &json!({
-                    "proposalPath": draft.proposal_path,
-                    "proposalDigest": draft.proposal_digest,
-                    "approved": approved,
-                    "method": "Independent reproduction using the saved evidence",
-                    "findings": analysis.findings,
-                })
-                .to_string(),
-            )
-            .await?;
-        if let Some(outcome) = self.yield_outcome().await? {
-            return Ok(outcome);
-        }
-        if !approved {
-            if self.exit_scenario && draft.revision == 0 {
-                let mut metadata = draft.clone();
-                metadata.outcome = WorkflowState::RequestChange;
-                metadata.review_path = Some(
-                    review_path
-                        .trim_start_matches("/workspace/analysis/")
-                        .to_owned(),
-                );
-                return Ok(AgentRunOutcome::Handoff {
-                    summary: "The constant policy is not supported by the saved contextual evidence; reproduce the supported rules".to_owned(),
-                    metadata: Some(serde_json::to_value(metadata)
-                        .map_err(|error| AnalysisError::Agent(error.to_string()))?),
-                });
-            }
-            return Ok(AgentRunOutcome::Reject {
-                reason: "Saved evidence does not reproduce the proposed Tetris rules".to_owned(),
-                review_path: review_path
-                    .trim_start_matches("/workspace/analysis/")
-                    .to_owned(),
-            });
-        }
-        self.tools
-            .propose_executable(proposal["rules"].clone())
-            .await?;
-        Ok(AgentRunOutcome::Candidate)
-    }
-
-    async fn yield_outcome(&self) -> Result<Option<AgentRunOutcome>, AnalysisError> {
-        if !self.yield_requested.load(Ordering::Acquire) {
-            return Ok(None);
-        }
-        match self.tools.check_cycle_status().await? {
-            AnalysisRunStatus::Active | AnalysisRunStatus::ServiceShutdown => {
-                Ok(Some(AgentRunOutcome::Handoff {
-                    summary: "Tetris playground analysis yielded for service shutdown".to_owned(),
-                    metadata: None,
-                }))
-            }
-            AnalysisRunStatus::ContractSuperseded { .. } => Ok(Some(AgentRunOutcome::Superseded)),
-        }
-    }
 }
 
 #[cfg(test)]
