@@ -5,19 +5,17 @@ use std::{
     time::Duration,
 };
 
-use crate::python::PythonConfig;
-use flaggo_analysis_agent::context::{ANALYSIS_SKILL_NAMES, analysis_skill_directory};
+use crate::CoordinatorConfig;
+use chrono::TimeDelta;
 use flaggo_analysis_agent::copilot::{ByokWireApi, CopilotInferenceConfig};
+use flaggo_analysis_application::runs::Schedule;
+use flaggo_analysis_execution::local::PythonConfig;
 
 pub const DATABASE_URL_ENVIRONMENT_VARIABLE: &str = "FLAGGO_DATABASE_URL";
-pub const CATALOG_URL_ENVIRONMENT_VARIABLE: &str = "FLAGGO_CONTRACT_CATALOG_URL";
 pub const CONTRACT_SERVICE_URL_ENVIRONMENT_VARIABLE: &str = "FLAGGO_CONTRACT_SERVICE_URL";
-pub const TENANT_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_TENANT";
-pub const APPLICATION_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_APPLICATION";
-pub const ENVIRONMENT_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_ENVIRONMENT";
+pub const APPLICATIONS: &str = "FLAGGO_ANALYSIS_APPLICATIONS";
 pub const WORKSPACE_ROOT_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_WORKSPACE_ROOT";
 pub const COPILOT_HOME_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_COPILOT_HOME";
-pub const SKILL_DIRECTORY_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_SKILL_DIRECTORY";
 pub const MAX_AGENTS_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_MAX_AGENTS";
 pub const POLL_INTERVAL_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_POLL_INTERVAL_MS";
 pub const MODEL_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_MODEL";
@@ -31,7 +29,6 @@ pub const QUERY_MAX_ROWS_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_QUERY_MAX
 pub const QUERY_MAX_BYTES_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_QUERY_MAX_BYTES";
 pub const QUERY_TIMEOUT_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_QUERY_TIMEOUT_MS";
 pub const RUN_TIMEOUT_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_RUN_TIMEOUT_SECONDS";
-pub const YIELD_GRACE_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_YIELD_GRACE_SECONDS";
 pub const PYTHON_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_PYTHON";
 pub const PYTHON_TIMEOUT_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_PYTHON_TIMEOUT_SECONDS";
 pub const PYTHON_OUTPUT_ENVIRONMENT_VARIABLE: &str = "FLAGGO_ANALYSIS_PYTHON_MAX_OUTPUT_BYTES";
@@ -46,28 +43,48 @@ const DEFAULT_QUERY_MAX_ROWS: u32 = 1_000;
 const DEFAULT_QUERY_MAX_BYTES: usize = 1_048_576;
 const DEFAULT_QUERY_TIMEOUT_MILLISECONDS: u64 = 20_000;
 const DEFAULT_RUN_TIMEOUT_SECONDS: u64 = 1_200;
-const DEFAULT_YIELD_GRACE_SECONDS: u64 = 30;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ApplicationGrant {
+    pub scope: flaggo_contract::ResourceScope,
+    pub telemetry_grants: Vec<flaggo_evidence_store::telemetry::SourceGrant>,
+}
+
+fn applications(value: &str) -> Result<Vec<ApplicationGrant>, String> {
+    let grants: Vec<ApplicationGrant> =
+        serde_json::from_str(value).map_err(|_| format!("invalid {APPLICATIONS}"))?;
+    let mut seen = std::collections::HashSet::new();
+    if grants.is_empty()
+        || grants
+            .iter()
+            .any(|g| g.scope.validate().is_err() || !seen.insert(&g.scope))
+    {
+        return Err(format!(
+            "{APPLICATIONS} requires distinct valid application scopes"
+        ));
+    }
+    Ok(grants)
+}
+
+fn seconds(name: &str, default: u64) -> Result<TimeDelta, String> {
+    TimeDelta::from_std(duration_seconds(name, default)?).map_err(|_| format!("{name} too large"))
+}
 
 pub struct AnalysisServiceConfig {
     pub database_url: String,
-    pub catalog_url: Option<String>,
     pub contract_service_url: String,
-    pub resource_scope: flaggo_contract::ResourceScope,
-    pub telemetry_grants: Vec<flaggo_evidence_store::telemetry::SourceGrant>,
+    pub applications: Vec<ApplicationGrant>,
     pub workspace_root: PathBuf,
     pub copilot_home: PathBuf,
-    pub skill_directory: PathBuf,
     pub inference: CopilotInferenceConfig,
     pub max_agents: NonZeroUsize,
     pub poll_interval: Duration,
     pub query_max_rows: NonZeroU32,
     pub query_max_bytes: usize,
     pub query_timeout: Duration,
-    pub run_timeout: Duration,
-    pub yield_grace_period: Duration,
+    pub coordinator: CoordinatorConfig,
     pub python: PythonConfig,
-    pub cycle_limits: flaggo_analysis_domain::CycleLimits,
-    pub general_profile: bool,
 }
 
 impl AnalysisServiceConfig {
@@ -76,12 +93,7 @@ impl AnalysisServiceConfig {
             optional_nonempty(name)?
                 .ok_or_else(|| format!("{name} is required for scoped analysis"))
         };
-        let resource_scope = flaggo_contract::ResourceScope::new(
-            required(TENANT_ENVIRONMENT_VARIABLE)?,
-            required(APPLICATION_ENVIRONMENT_VARIABLE)?,
-            required(ENVIRONMENT_ENVIRONMENT_VARIABLE)?,
-        )
-        .map_err(|error| error.to_string())?;
+        let applications = applications(&required(APPLICATIONS)?)?;
         let inference = inference_configuration(optional_nonempty)?;
         let max_agents = NonZeroUsize::new(parse_integer(
             MAX_AGENTS_ENVIRONMENT_VARIABLE,
@@ -119,43 +131,31 @@ impl AnalysisServiceConfig {
             python_defaults.executable,
         )?;
 
-        let skill_directory =
-            skill_directory(optional_nonempty(SKILL_DIRECTORY_ENVIRONMENT_VARIABLE)?)?;
+        let schedule = Schedule {
+            cadence: seconds("FLAGGO_ANALYSIS_CADENCE_SECONDS", 3600)?,
+            minimum_delay: seconds("FLAGGO_ANALYSIS_MIN_DELAY_SECONDS", 60)?,
+            default_delay: seconds("FLAGGO_ANALYSIS_DEFAULT_DELAY_SECONDS", 300)?,
+            maximum_delay: seconds("FLAGGO_ANALYSIS_MAX_DELAY_SECONDS", 900)?,
+        };
+        schedule.validate().map_err(|e| e.to_string())?;
         Ok(Self {
-            resource_scope,
-            telemetry_grants: serde_json::from_str(&required("FLAGGO_ANALYSIS_TELEMETRY_GRANTS")?)
-                .map_err(|_| "invalid FLAGGO_ANALYSIS_TELEMETRY_GRANTS")?,
-            cycle_limits: flaggo_analysis_domain::CycleLimits {
-                max_attempts: {
-                    let value = parse_integer("FLAGGO_ANALYSIS_CYCLE_MAX_ATTEMPTS", 8_u32)?;
-                    if value == 0 {
-                        return Err(
-                            "FLAGGO_ANALYSIS_CYCLE_MAX_ATTEMPTS must be positive".to_owned()
-                        );
-                    }
-                    value
-                },
-                max_revisions: parse_integer("FLAGGO_ANALYSIS_CYCLE_MAX_REVISIONS", 1_u32)?,
-                execution_seconds: duration_seconds(
-                    "FLAGGO_ANALYSIS_CYCLE_EXECUTION_SECONDS",
-                    3_600,
-                )?
-                .as_secs(),
-            },
-            general_profile: match optional_nonempty("FLAGGO_ANALYSIS_AGENT_PROFILE")?.as_deref() {
-                None | Some("specialized") => false,
-                Some("general") => true,
-                Some(_) => {
-                    return Err(
-                        "FLAGGO_ANALYSIS_AGENT_PROFILE must be specialized or general".to_owned(),
-                    );
-                }
+            applications,
+            coordinator: CoordinatorConfig {
+                schedule,
+                run_budget: seconds(
+                    RUN_TIMEOUT_ENVIRONMENT_VARIABLE,
+                    DEFAULT_RUN_TIMEOUT_SECONDS,
+                )?,
+                max_attempts: NonZeroU32::new(parse_integer(
+                    "FLAGGO_ANALYSIS_RUN_MAX_ATTEMPTS",
+                    8,
+                )?)
+                .ok_or("FLAGGO_ANALYSIS_RUN_MAX_ATTEMPTS must be positive")?,
             },
             database_url: nonempty_or_default(
                 DATABASE_URL_ENVIRONMENT_VARIABLE,
                 DEFAULT_DATABASE_URL,
             )?,
-            catalog_url: optional_nonempty(CATALOG_URL_ENVIRONMENT_VARIABLE)?,
             contract_service_url: nonempty_or_default(
                 CONTRACT_SERVICE_URL_ENVIRONMENT_VARIABLE,
                 DEFAULT_CONTRACT_SERVICE_URL,
@@ -168,7 +168,6 @@ impl AnalysisServiceConfig {
                 COPILOT_HOME_ENVIRONMENT_VARIABLE,
                 DEFAULT_COPILOT_HOME,
             )?),
-            skill_directory,
             inference,
             max_agents,
             poll_interval: duration_millis(
@@ -180,14 +179,6 @@ impl AnalysisServiceConfig {
             query_timeout: duration_millis(
                 QUERY_TIMEOUT_ENVIRONMENT_VARIABLE,
                 DEFAULT_QUERY_TIMEOUT_MILLISECONDS,
-            )?,
-            run_timeout: duration_seconds(
-                RUN_TIMEOUT_ENVIRONMENT_VARIABLE,
-                DEFAULT_RUN_TIMEOUT_SECONDS,
-            )?,
-            yield_grace_period: duration_seconds(
-                YIELD_GRACE_ENVIRONMENT_VARIABLE,
-                DEFAULT_YIELD_GRACE_SECONDS,
             )?,
             python: PythonConfig {
                 executable,
@@ -280,24 +271,6 @@ fn python_executable(configured: Option<String>, default: PathBuf) -> Result<Pat
     }
 }
 
-fn skill_directory(configured: Option<String>) -> Result<PathBuf, String> {
-    let directory = configured
-        .map(PathBuf::from)
-        .unwrap_or_else(analysis_skill_directory);
-    let directory = std::path::absolute(directory)
-        .map_err(|error| format!("{SKILL_DIRECTORY_ENVIRONMENT_VARIABLE}: {error}"))?;
-    for name in ANALYSIS_SKILL_NAMES {
-        let path = directory.join(name).join("SKILL.md");
-        if !path.is_file() {
-            return Err(format!(
-                "required analysis skill file does not exist: {}",
-                path.display()
-            ));
-        }
-    }
-    Ok(directory)
-}
-
 fn nonempty_or_default(name: &str, default: &str) -> Result<String, String> {
     match env::var(name) {
         Ok(value) if value.trim().is_empty() => Err(format!("{name} must not be empty")),
@@ -353,28 +326,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packaged_skills_override_the_checkout_default_and_require_all_profiles() {
-        assert_eq!(skill_directory(None).unwrap(), analysis_skill_directory());
-        let packaged = tempfile::tempdir().unwrap();
-        for name in ANALYSIS_SKILL_NAMES {
-            let directory = packaged.path().join(name);
-            std::fs::create_dir(&directory).unwrap();
-            std::fs::write(directory.join("SKILL.md"), "# Packaged skill\n").unwrap();
-        }
-        assert_eq!(
-            skill_directory(Some(packaged.path().to_str().unwrap().to_owned())).unwrap(),
-            packaged.path()
-        );
-        std::fs::remove_file(
-            packaged
-                .path()
-                .join(ANALYSIS_SKILL_NAMES[0])
-                .join("SKILL.md"),
-        )
-        .unwrap();
-        let error =
-            skill_directory(Some(packaged.path().to_str().unwrap().to_owned())).unwrap_err();
-        assert!(error.contains(ANALYSIS_SKILL_NAMES[0]));
+    fn discovery_requires_distinct_authorized_scopes() {
+        let a = r#"{"scope":{"tenant":"local","application":"sender","environment":"test"},"telemetryGrants":[]}"#;
+        let b = a.replace("sender", "other");
+        assert_eq!(applications(&format!("[{a},{b}]")).unwrap().len(), 2);
+        assert!(applications(&format!("[{a},{a}]")).is_err());
+        assert!(applications("[]").is_err());
+        assert!(applications(&format!("[{a}]").replace("sender", "")).is_err());
     }
 
     fn inference(values: &[(&str, &str)]) -> Result<CopilotInferenceConfig, String> {

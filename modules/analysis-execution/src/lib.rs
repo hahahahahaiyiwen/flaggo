@@ -7,7 +7,22 @@ use flaggo_analysis_domain::AnalysisError;
 use flaggo_analysis_workspace::{ExecutionReceipt, ExecutionRequest, WorkspaceLease};
 
 #[cfg(feature = "local")]
+mod interpreter;
+#[cfg(feature = "local")]
 pub mod local;
+
+pub trait PythonRuntime: Send + Sync {
+    fn interpreter(&self) -> Box<dyn Interpreter>;
+}
+
+#[async_trait]
+pub trait Interpreter: Send {
+    async fn run(
+        &mut self,
+        code: &str,
+        sql: &dyn flaggo_analysis_agent::adaptive::ScopedSql,
+    ) -> Result<serde_json::Value, AnalysisError>;
+}
 
 #[async_trait]
 pub trait ExecutionProvider: Send + Sync {

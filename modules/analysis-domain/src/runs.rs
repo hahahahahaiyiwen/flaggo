@@ -90,7 +90,7 @@ pub struct ServingVersion {
     pub active_executable_digest: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PolicySnapshot {
     pub serving: ServingVersion,
     pub definition: serde_json::Value,

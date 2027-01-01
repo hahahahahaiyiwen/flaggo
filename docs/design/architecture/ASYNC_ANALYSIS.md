@@ -1,4 +1,8 @@
-# Async Analysis
+# Async Analysis (historical per-contract workflow)
+
+For the application worker, see [Application-level analysis](APPLICATION_ANALYSIS.md)
+and the [operator guide](../../../apps/async-analysis/README.md). The cycle and
+supersession model below is no longer used by the service.
 
 ## Purpose and status
 

@@ -1,8 +1,8 @@
 # Application-level analysis across releases
 
-**Target design, not shipped behavior.** See the [interface map](../../../contracts/COMPONENTS.md#application-level-analysis-target-interfaces)
-for owners and exchanges and the [current workflow](ASYNC_ANALYSIS.md) for
-the implementation this replaces.
+The [application worker](../../../apps/async-analysis/README.md) implements the scheduling,
+activity and recovery boundaries below. See the [interface map](../../../contracts/COMPONENTS.md#application-level-analysis-target-interfaces)
+for owners and exchanges. Analyst strategy and cutover qualification are separate milestones.
 
 The application is the unit of learning. An exact contract version is the
 unit of control. A release describes which code used which decisions; it is

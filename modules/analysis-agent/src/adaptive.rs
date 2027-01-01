@@ -1,4 +1,4 @@
-//! Staged single-analyst interface. Session memory is optional; tools are attempt-scoped.
+//! Single-analyst interface. Session memory is optional; tools are attempt-scoped.
 
 use async_trait::async_trait;
 use chrono::TimeDelta;
@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 pub struct Turn {
     pub attempt: RoundAttempt,
+    pub versions: Vec<VersionObservation>,
+    pub now: chrono::DateTime<chrono::Utc>,
     pub declaration: Option<String>,
     pub remaining: TimeDelta,
     pub remaining_attempts: u32,
@@ -42,7 +44,13 @@ pub trait AnalystSession: Send {
 }
 
 #[async_trait]
-pub trait AnalystTools: ReportHistory {
+pub trait ScopedSql: Send + Sync {
+    /// Scoped, bounded result for native analysts and the Python sql() binding.
+    async fn query(&self, sql: &str) -> Result<Value, AnalysisError>;
+}
+
+#[async_trait]
+pub trait AnalystTools: ReportHistory + ScopedSql {
     async fn objective(&self) -> Result<Option<WorkingObjective>, AnalysisError>;
     async fn revise_objective(
         &self,

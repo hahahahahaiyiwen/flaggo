@@ -1,9 +1,6 @@
 use std::{error::Error, io, sync::Arc};
 
-use flaggo_analysis_agent::{
-    context::ANALYSIS_SYSTEM_PROMPT,
-    copilot::{CopilotAgentProvider, CopilotRuntimeConfig},
-};
+use flaggo_analysis_agent::copilot::{CopilotAnalyst, CopilotRuntimeConfig};
 use flaggo_async_analysis::{
     config::AnalysisServiceConfig,
     observability::{INSTRUMENTATION_SCOPE, SERVICE_NAME},
@@ -13,28 +10,8 @@ use flaggo_service_observability::ServiceObservability;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if let [command, name] = arguments.as_slice()
-        && command == "--bind-legacy-workspace"
-    {
-        let scope = flaggo_contract::ResourceScope::new(
-            std::env::var("FLAGGO_ANALYSIS_TENANT")?,
-            std::env::var("FLAGGO_ANALYSIS_APPLICATION")?,
-            std::env::var("FLAGGO_ANALYSIS_ENVIRONMENT")?,
-        )?;
-        let resource = flaggo_contract::ContractResourceId::new(scope, name.clone())?;
-        let root = std::env::var("FLAGGO_ANALYSIS_WORKSPACE_ROOT")
-            .unwrap_or_else(|_| "./flaggo-analysis-workspaces".into());
-        flaggo_analysis_workspace::LocalWorkspaceProvider::new(root)?
-            .bind_legacy_resource(&resource)?;
-        println!("Legacy workspace bound to the explicit resource; sealed history is unchanged.");
-        return Ok(());
-    }
-    if !arguments.is_empty() {
-        return Err(io::Error::other(
-            "Usage: flaggo-async-analysis [--bind-legacy-workspace <contractName>]",
-        )
-        .into());
+    if std::env::args_os().nth(1).is_some() {
+        return Err(io::Error::other("Usage: flaggo-async-analysis").into());
     }
     let telemetry = ServiceObservability::initialize(
         SERVICE_NAME,
@@ -63,15 +40,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let config = AnalysisServiceConfig::from_environment()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     let copilot_provider = Arc::new(
-        CopilotAgentProvider::start(
-            CopilotRuntimeConfig {
-                base_directory: config.copilot_home.clone(),
-                inference: config.inference.clone(),
-            },
-            config.skill_directory.clone(),
-            ANALYSIS_SYSTEM_PROMPT.to_owned(),
-            config.run_timeout,
-        )
+        CopilotAnalyst::start(CopilotRuntimeConfig {
+            base_directory: config.copilot_home.clone(),
+            inference: config.inference.clone(),
+        })
         .await?,
     );
     run_analysis_service(

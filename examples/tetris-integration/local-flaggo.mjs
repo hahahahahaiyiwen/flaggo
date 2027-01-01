@@ -1,6 +1,6 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { parseFlaggoDeploymentManifest, resourceScopePath } from "@flaggo/sdk/configuration";
+import { parseFlaggoDeploymentManifest } from "@flaggo/sdk/configuration";
 
 import {
   parseMaterializationHealth,
@@ -11,7 +11,7 @@ import {
 } from "./host-process.mjs";
 
 // The local receiver attests application scope, not a backend or browser identity.
-export const tetrisTelemetryGrants = JSON.stringify([
+export const tetrisTelemetryGrants = [
   { legacy: {
     signal: "log",
     instrumentationScope: "@flaggo/sdk",
@@ -31,7 +31,7 @@ export const tetrisTelemetryGrants = JSON.stringify([
       metricUnit,
     },
   })),
-]);
+];
 
 export async function startLocalFlaggoHosts({
   lifecycle,
@@ -46,7 +46,6 @@ export async function startLocalFlaggoHosts({
   const { authority } = parseFlaggoDeploymentManifest(JSON.parse(
     await readFile(resolve(exampleDirectory, "flaggo.deploy.json"), "utf8"),
   ));
-  const scopePath = resourceScopePath(authority);
   await mkdir(runDirectory, { recursive: true });
   const paths = {
     database: resolve(runDirectory, "flaggo.db"),
@@ -172,16 +171,12 @@ export async function startLocalFlaggoHosts({
       repositoryRoot,
       {
         FLAGGO_ANALYSIS_COPILOT_HOME: paths.copilotHome,
-        FLAGGO_ANALYSIS_TENANT: authority.tenant,
-        FLAGGO_ANALYSIS_TELEMETRY_GRANTS: tetrisTelemetryGrants,
-        FLAGGO_ANALYSIS_APPLICATION: authority.application,
-        FLAGGO_ANALYSIS_ENVIRONMENT: authority.environment,
+        FLAGGO_ANALYSIS_APPLICATIONS: JSON.stringify([{ scope: authority, telemetryGrants: tetrisTelemetryGrants }]),
+        FLAGGO_ANALYSIS_CADENCE_SECONDS: deterministic ? "5" : "3600",
         ...inferenceEnvironment,
         FLAGGO_ANALYSIS_POLL_INTERVAL_MS: "1000",
         FLAGGO_ANALYSIS_RUN_TIMEOUT_SECONDS: deterministic ? "120" : "600",
         FLAGGO_ANALYSIS_WORKSPACE_ROOT: paths.asyncAnalysisWorkspace,
-        FLAGGO_CONTRACT_CATALOG_URL:
-          `${hosts.contractUrl}${scopePath}/decision-contract-catalog/current`,
         FLAGGO_CONTRACT_SERVICE_URL: hosts.contractUrl,
         FLAGGO_DATABASE_URL: databaseUrl,
       },

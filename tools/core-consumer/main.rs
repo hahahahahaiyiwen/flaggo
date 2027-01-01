@@ -85,19 +85,20 @@ async fn main() {
         authority.resolve(actor, resolution).await?;
         Ok(())
     };
-    let _workspace_contract = |lease: Arc<dyn flaggo_analysis_workspace::WorkspaceLease>| {
-        lease.workspace_id().to_owned()
+    let _workspace_contract = |lease: Arc<dyn flaggo_analysis_workspace::runs::ApplicationLease>| {
+        lease.claim().workspace_id.clone()
     };
     let _analysis_composition = |
-        contracts: Arc<dyn flaggo_analysis_application::ContractService>,
+        catalog: Arc<dyn flaggo_analysis_application::runs::ApplicationCatalog>,
+        admission: Arc<dyn flaggo_analysis_application::runs::CandidateAdmission>,
         evidence: Arc<dyn flaggo_evidence_store::telemetry::TelemetryAnalysisStore>,
-        execution: Arc<dyn flaggo_analysis_execution::ExecutionProvider>,
+        python: Arc<dyn flaggo_analysis_execution::PythonRuntime>,
         limits: flaggo_evidence_store::EvidenceQueryLimits,
     | {
-        flaggo_analysis_application::CapabilityFactory::new(
-            contracts, evidence, limits,
-            Arc::new(flaggo_analysis_application::SystemClock), execution,
-        )
+        flaggo_analysis_application::Capabilities {
+            catalog, admission, evidence, limits, python,
+            clock: Arc::new(flaggo_analysis_application::SystemClock),
+        }
     };
     let _evidence_contract = |store: Arc<dyn flaggo_evidence_store::EvidenceStore>| store;
     let _project = flaggo_evidence_materialization::project_batch;

@@ -1,4 +1,4 @@
-//! Staged coordinator decisions and ports. No scheduling loop or service adapter.
+//! Portable scheduling decisions and application service ports.
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -24,6 +24,7 @@ pub enum RunPlan {
     End(RunEnd),
 }
 
+#[derive(Clone)]
 pub struct Schedule {
     pub cadence: TimeDelta,
     pub minimum_delay: TimeDelta,
@@ -32,7 +33,7 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    fn validate(&self) -> Result<(), AnalysisError> {
+    pub fn validate(&self) -> Result<(), AnalysisError> {
         if self.cadence <= TimeDelta::zero()
             || self.minimum_delay <= TimeDelta::zero()
             || self.minimum_delay > self.default_delay
