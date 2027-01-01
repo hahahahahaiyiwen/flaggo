@@ -267,6 +267,37 @@ fn prediction() -> RoundReport {
 }
 
 #[test]
+fn conclusion_can_only_exhaust_the_budget_at_or_after_the_deadline() {
+    let open = run();
+    let attempt = RoundAttempt {
+        round: open.round.clone(),
+        attempt_id: "last".into(),
+    };
+    let before = open.deadline - TimeDelta::nanoseconds(1);
+    let mut progress = RunProgress {
+        slot: RunSlot::Open(open.clone()),
+        latest_report: None,
+    };
+    let original = progress.clone();
+    let mut report = prediction();
+    report.next = NextStep::Conclude;
+    let exhausted = RoundTransition::End(RunEnd::BudgetExhausted);
+    assert!(
+        progress
+            .commit_round(attempt.clone(), report.clone(), exhausted.clone(), before)
+            .is_err()
+    );
+    assert_eq!(progress, original);
+    progress
+        .commit_round(attempt.clone(), report, exhausted.clone(), open.deadline)
+        .unwrap();
+    let mut observing = original;
+    observing
+        .commit_round(attempt, prediction(), exhausted, before)
+        .unwrap();
+}
+
+#[test]
 fn a_catalog_change_mid_round_is_context_not_a_restart() {
     let open = run();
     let attempt = RoundAttempt {

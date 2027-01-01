@@ -26,8 +26,13 @@ each scenario on fresh storage. The functions panic on conformance violations.
 | `admission::c04_c10_admission_recovery` | Admission after release, original-provenance recovery and idempotent retries after cycle closure |
 | `workspace::c10_c12_fenced_publication` | Claim exclusion, immutable artifacts, conditional handoffs, execution receipt recovery, uncertain-execution non-replay and stale filesystem read/write rejection |
 | `workspace::c10_c12_path_free_fenced_publication` | The same corpus except filesystem acquisition and stale filesystem read/write checks |
+| `workspace::application::fenced_attempts` | Application claim exclusion, charged attempts, stale file handles and recovery of completed or uncertain cells |
+| `workspace::application::rollout_recovery` | Cross-run report links, objective revisions, isolation, original R1 seal through R2 rollout, rejection and immutable admission receipts |
 
-Both workspace entry points use the unchanged `workspace::WorkspaceFixture`
+Implement `workspace::application::ApplicationFixture` with a fresh client on
+each call over the same store. Give each scenario its own empty store.
+
+Both per-decision workspace entry points use the unchanged `workspace::WorkspaceFixture`
 and `flaggo.workspace-conformance/v1` revision. Each invocation needs fresh
 storage. The full wrapper requires filesystem acquisition to succeed and retains
 both stale-capability assertions; it never falls back to the path-free wrapper

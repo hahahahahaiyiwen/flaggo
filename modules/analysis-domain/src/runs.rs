@@ -1,4 +1,4 @@
-//! Staged application analysis values. A target is never an execution identity.
+//! Application analysis values. A target is never an execution identity.
 
 use crate::{AnalysisAuthority, AnalysisContractIdentity, AnalysisError};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -106,6 +106,19 @@ pub struct VersionObservation {
 }
 
 impl VersionObservation {
+    pub fn validate_scope(&self, scope: &AnalysisAuthority) -> Result<(), AnalysisError> {
+        self.serving.target.resource()?;
+        if &self.serving.target.scope != scope
+            || !flaggo_contract::digests::is_sha256_digest(&self.serving.target.digest)
+            || !flaggo_contract::digests::is_sha256_digest(&self.serving.active_executable_digest)
+        {
+            return Err(AnalysisError::InvalidState(
+                "invalid observed version".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn active_at(&self, now: DateTime<Utc>) -> bool {
         self.last_seen
             .is_some_and(|seen| seen <= now && now - seen < TimeDelta::hours(24))

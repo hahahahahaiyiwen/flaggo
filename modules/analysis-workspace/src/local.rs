@@ -27,6 +27,8 @@ use crate::{
     workspace_id,
 };
 
+mod application;
+
 const VIRTUAL_ROOT: &str = "workspace";
 type LocalClaims = Arc<Mutex<HashMap<String, Weak<LocalWorkspaceLease>>>>;
 
@@ -490,11 +492,13 @@ impl WorkspaceLease for LocalWorkspaceLease {
         validate_segment(attempt_id, "attempt ID")?;
         self.require_active_cycle(cycle_id)?;
         Ok(Arc::new(LocalWorkspaceFileSystem {
-            epoch: self.epoch,
             root: self.cycle_path(cycle_id),
-            workspace_root: self.root.clone(),
-            cycle_id: cycle_id.to_owned(),
-            state: Arc::clone(&self.state),
+            access: FileAccess::Cycle {
+                epoch: self.epoch,
+                workspace_root: self.root.clone(),
+                cycle_id: cycle_id.to_owned(),
+                state: Arc::clone(&self.state),
+            },
             io_gate: Arc::clone(&self.io_gate),
         }))
     }
@@ -1149,12 +1153,22 @@ impl LocalWorkspaceLease {
 }
 
 struct LocalWorkspaceFileSystem {
-    epoch: u64,
     root: PathBuf,
-    workspace_root: PathBuf,
-    cycle_id: String,
-    state: Arc<Mutex<LeaseState>>,
+    access: FileAccess,
     io_gate: Arc<Mutex<()>>,
+}
+
+enum FileAccess {
+    Cycle {
+        epoch: u64,
+        workspace_root: PathBuf,
+        cycle_id: String,
+        state: Arc<Mutex<LeaseState>>,
+    },
+    Application {
+        session: Arc<application::Session>,
+        attempt: flaggo_analysis_domain::runs::RoundAttempt,
+    },
 }
 
 #[async_trait]
@@ -1253,7 +1267,9 @@ impl WorkspaceFileSystem for LocalWorkspaceFileSystem {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if is_history_root(path) && name == self.cycle_id {
+            if is_history_root(path)
+                && matches!(&self.access, FileAccess::Cycle { cycle_id, .. } if &name == cycle_id)
+            {
                 continue;
             }
             let kind = if metadata.is_dir() {
@@ -1263,7 +1279,7 @@ impl WorkspaceFileSystem for LocalWorkspaceFileSystem {
             };
             entries.push(WorkspaceEntry { name, kind });
         }
-        if is_workspace_root(path) {
+        if is_workspace_root(path) && matches!(self.access, FileAccess::Cycle { .. }) {
             entries.push(WorkspaceEntry {
                 name: "history".to_owned(),
                 kind: WorkspaceEntryKind::Directory,
@@ -1311,8 +1327,15 @@ impl WorkspaceFileSystem for LocalWorkspaceFileSystem {
 
 impl LocalWorkspaceFileSystem {
     fn require_writable(&self, path: &Path) -> Result<(), AnalysisError> {
-        let state = mutex_lock(&self.state)?;
-        let active = state.active_cycle_id.as_deref() == Some(&self.cycle_id);
+        let FileAccess::Cycle {
+            state, cycle_id, ..
+        } = &self.access
+        else {
+            // Application access was fenced in resolve under the same I/O gate.
+            return Ok(());
+        };
+        let state = mutex_lock(state)?;
+        let active = state.active_cycle_id.as_deref() == Some(cycle_id);
         let provider_state = path
             .strip_prefix(&self.root)
             .is_ok_and(is_provider_state_path);
@@ -1325,7 +1348,15 @@ impl LocalWorkspaceFileSystem {
     }
 
     fn resolve(&self, path: &str, writing: bool) -> Result<PathBuf, AnalysisError> {
-        validate_claim(&self.workspace_root, &self.state, self.epoch)?;
+        match &self.access {
+            FileAccess::Cycle {
+                workspace_root,
+                state,
+                epoch,
+                ..
+            } => validate_claim(workspace_root, state, *epoch)?,
+            FileAccess::Application { session, attempt } => session.require_attempt(attempt)?,
+        }
         if path.contains('\\') {
             return Err(AnalysisError::workspace(
                 "virtual workspace paths must use POSIX separators",
@@ -1356,6 +1387,13 @@ impl LocalWorkspaceFileSystem {
             }
         }
         if writing {
+            if matches!(self.access, FileAccess::Application { .. })
+                && relative == Path::new("analysis")
+            {
+                return Err(AnalysisError::workspace(
+                    "the application analysis directory is reserved",
+                ));
+            }
             let first = relative.components().next().and_then(component_text);
             if !matches!(first, Some("analysis" | "handoffs")) || relative.as_os_str().is_empty() {
                 return Err(AnalysisError::workspace(
@@ -1363,14 +1401,20 @@ impl LocalWorkspaceFileSystem {
                 ));
             }
         }
-        if relative.components().next().and_then(component_text) == Some("history") {
+        if let FileAccess::Cycle {
+            workspace_root,
+            cycle_id: current,
+            ..
+        } = &self.access
+            && relative.components().next().and_then(component_text) == Some("history")
+        {
             let mut parts = relative.components();
             parts.next();
             let Some(cycle_id) = parts.next().and_then(component_text) else {
-                return Ok(self.workspace_root.join("cycles"));
+                return Ok(workspace_root.join("cycles"));
             };
             validate_segment(cycle_id, "history cycle ID")?;
-            if cycle_id == self.cycle_id {
+            if cycle_id == current {
                 return Err(AnalysisError::workspace(
                     "the active cycle is not part of read-only history",
                 ));
@@ -1382,13 +1426,18 @@ impl LocalWorkspaceFileSystem {
                     "provider runtime state is not part of analysis history",
                 ));
             }
-            return Ok(self
-                .workspace_root
-                .join("cycles")
-                .join(cycle_id)
-                .join(remainder));
+            return Ok(workspace_root.join("cycles").join(cycle_id).join(remainder));
         }
-        Ok(self.root.join(relative))
+        let resolved = self.root.join(relative);
+        if matches!(self.access, FileAccess::Application { .. }) {
+            ensure_parent_has_no_symlinks(&self.root, &resolved)?;
+            if resolved.is_symlink() {
+                return Err(AnalysisError::workspace(
+                    "symbolic links are not exposed to analysis agents",
+                ));
+            }
+        }
+        Ok(resolved)
     }
 }
 
