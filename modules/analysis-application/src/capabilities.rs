@@ -3,8 +3,8 @@ use flaggo_analysis_agent::adaptive::{AnalystTools, Turn};
 use flaggo_analysis_domain::{
     AnalysisAuthority, AnalysisContractIdentity, AnalysisError,
     runs::{
-        AdmissionReceipt, Assessment, CommittedReport, Interpretation, Judgment, ObjectiveOrigin,
-        PolicySnapshot, RoundAttempt, TargetedProposal, VersionObservation, WorkingObjective,
+        AdmissionReceipt, Assessment, CommittedReport, Interpretation, Judgment, PolicySnapshot,
+        RoundAttempt, TargetedProposal, VersionObservation, WorkingObjective,
     },
 };
 use flaggo_analysis_execution::{Interpreter, PythonRuntime};
@@ -274,10 +274,7 @@ impl AnalystTools for Tools {
             .lease
             .objective()
             .await?
-            .filter(|objective| match &objective.origin {
-                ObjectiveOrigin::Declared(text) => self.declaration.as_ref() == Some(text),
-                ObjectiveOrigin::Inferred => self.declaration.is_none(),
-            }))
+            .filter(|objective| objective.is_current_for(self.declaration.as_deref())))
     }
 
     async fn revise_objective(

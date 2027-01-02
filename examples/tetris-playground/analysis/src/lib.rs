@@ -92,11 +92,36 @@ impl AnalystSession for TetrisPlaygroundAgentProvider {
             .iter()
             .filter(|v| v.serving.target.name == CONTRACT_NAME)
             .collect();
-        let mut judgment = Judgment::InsufficientEvidence;
         // The demo estimator pools a single definition. Never redirect mixed-version evidence.
-        if let ([version], Ok(rules)) = (targets.as_slice(), analysis.proposal)
-            && version.active_at(turn.now)
+        let eligible = match (targets.as_slice(), analysis.proposal) {
+            ([version], Ok(rules)) if version.active_at(turn.now) => Some((version, rules)),
+            _ => None,
+        };
+        if (turn.declaration.is_some() || eligible.is_some()) && tools.objective().await?.is_none()
         {
+            tools
+                .revise_objective(Interpretation {
+                    beneficiary: "players".into(),
+                    desired_outcome: "balanced challenge".into(),
+                    direction: "increase".into(),
+                    horizon: "play session".into(),
+                    measures: vec![Measure {
+                        population: "complete episodes".into(),
+                        quantity: "balanced play time".into(),
+                        unit: "fraction".into(),
+                        denominator: Some("active play time".into()),
+                        window: "episode".into(),
+                    }],
+                    guardrails: vec![],
+                    assumptions: vec!["single demo binding".into()],
+                    unknowns: vec![],
+                    observation_refs: observation_refs.clone(),
+                    rationale: analysis.findings.clone(),
+                })
+                .await?;
+        }
+        let mut judgment = Judgment::InsufficientEvidence;
+        if let Some((version, rules)) = eligible {
             let target = &version.serving.target;
             let policy = tools.get_policy(target).await?;
             let proposal = TargetedProposal {
@@ -104,28 +129,6 @@ impl AnalystSession for TetrisPlaygroundAgentProvider {
                 rules: serde_json::from_value(rules)
                     .map_err(|e| AnalysisError::Agent(e.to_string()))?,
             };
-            if tools.objective().await?.is_none() {
-                tools
-                    .revise_objective(Interpretation {
-                        beneficiary: "players".into(),
-                        desired_outcome: "balanced challenge".into(),
-                        direction: "increase".into(),
-                        horizon: "play session".into(),
-                        measures: vec![Measure {
-                            population: "complete episodes".into(),
-                            quantity: "balanced play time".into(),
-                            unit: "fraction".into(),
-                            denominator: Some("active play time".into()),
-                            window: "episode".into(),
-                        }],
-                        guardrails: vec![],
-                        assumptions: vec!["single demo binding".into()],
-                        unknowns: vec![],
-                        observation_refs: observation_refs.clone(),
-                        rationale: analysis.findings.clone(),
-                    })
-                    .await?;
-            }
             judgment = Judgment::Retain;
             if policy.rules != proposal.rules {
                 if self.exit_scenario {

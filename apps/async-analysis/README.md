@@ -69,8 +69,10 @@ guide the analyst through prior predictions, telemetry discovery, interacting
 decisions and comparisons across releases. A receipt is not proof of use;
 compare actual application and later outcomes before attributing improvement.
 
-`objective` returns only a working interpretation matching this attempt's
-declaration. `revise_objective` preserves the declaration verbatim or records
+`objective` rechecks the latest stored interpretation against the same
+requirements as a new revision and this attempt's declaration. An invalid
+revision stays in history for sealed submissions but cannot support new work.
+`revise_objective` preserves the declaration verbatim or records
 an inference with supporting references. A changed declaration requires a new
 interpretation even for no change. With no declaration and no credible goal,
 return `InsufficientEvidence`, explaining the gap and what to observe next.

@@ -200,6 +200,54 @@ async fn absent_or_stale_intent_cannot_silently_authorize_a_conclusion() {
     assert!(world.requests.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn unsupported_stored_inference_requires_revision_but_preserves_pending_seals() {
+    let root = tempfile::tempdir().unwrap();
+    let world = World::new();
+    *world.declaration.lock().unwrap() = None;
+    world.denied.store(true, Ordering::SeqCst);
+    let worker = world.coordinator(&root);
+    let lease = worker.workspaces.claim(&scope()).await.unwrap();
+    let mut open = run();
+    open.round.run.workspace_id = lease.claim().workspace_id.clone();
+    lease.open(open.clone()).await.unwrap();
+    let mut manifest = r1_manifest();
+    manifest.original.round = open.round;
+    manifest.queries.clear();
+    manifest.objective_revision = 1;
+    lease.reserve_attempt(&manifest.original).await.unwrap();
+    let mut unsupported = interpretation();
+    unsupported.measures.clear();
+    unsupported.observation_refs.clear();
+    let stored = WorkingObjective {
+        revision: 1,
+        origin: ObjectiveOrigin::Inferred,
+        interpretation: unsupported,
+    };
+    lease
+        .record_revision(&manifest.original, &stored)
+        .await
+        .unwrap();
+    let pending = lease.seal(&manifest).await.unwrap();
+    lease.release().await.unwrap();
+
+    assert_eq!(
+        run_step(&world, &root, Step::SkipInterpretation).await,
+        Outcome::Retry
+    );
+    *world.outcomes.lock().unwrap() = vec![("trace-2", "A: disconnects during retries")];
+    assert_eq!(
+        run_step(&world, &root, Step::Infer).await,
+        Outcome::Ended(RunEnd::Concluded)
+    );
+    let lease = worker.workspaces.claim(&scope()).await.unwrap();
+    let revised = lease.objective().await.unwrap().unwrap();
+    assert_eq!(revised.revision, 2);
+    assert_eq!(revised.interpretation.observation_refs, ["trace-2"]);
+    assert_eq!(lease.pending().await.unwrap(), [pending]);
+    lease.release().await.unwrap();
+}
+
 struct Admit;
 
 #[async_trait]

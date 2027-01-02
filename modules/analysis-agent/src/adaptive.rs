@@ -51,7 +51,7 @@ pub trait ScopedSql: Send + Sync {
 
 #[async_trait]
 pub trait AnalystTools: ReportHistory + ScopedSql {
-    /// Latest interpretation only if its origin matches this turn's declaration.
+    /// Latest interpretation only if valid and its origin matches this turn's declaration.
     async fn objective(&self) -> Result<Option<WorkingObjective>, AnalysisError>;
     async fn revise_objective(
         &self,

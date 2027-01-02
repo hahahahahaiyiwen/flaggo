@@ -24,6 +24,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+flaggo-analysis-application = { path = "../../../modules/analysis-application" }
+flaggo-analysis-execution = { path = "../../../modules/analysis-execution" }
 tempfile = "3.27.0"
 
 [lints]

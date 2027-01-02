@@ -101,6 +101,14 @@ pub struct WorkingObjective {
 }
 
 impl WorkingObjective {
+    pub fn is_current_for(&self, declaration: Option<&str>) -> bool {
+        let source = match &self.origin {
+            ObjectiveOrigin::Declared(text) => Some(text.as_str()),
+            ObjectiveOrigin::Inferred => None,
+        };
+        source == declaration && self.interpretation.validate(&self.origin).is_ok()
+    }
+
     /// The host supplies the owner read, not the analyst. A failed read cannot clear it.
     pub fn revise(
         previous: Option<&Self>,
