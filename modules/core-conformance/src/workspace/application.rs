@@ -5,8 +5,8 @@ use chrono::{DateTime, TimeDelta};
 use flaggo_analysis_domain::{
     AnalysisAuthority, AnalysisContractIdentity, AnalysisError,
     runs::{
-        AdmissionReceipt, Assessment, Interpretation, Judgment, NextStep, RoundAttempt, RoundId,
-        RoundReport, RunEnd, RunId, ServingVersion, TargetedProposal, VersionObservation,
+        AdmissionReceipt, Assessment, Interpretation, Judgment, Measure, NextStep, RoundAttempt,
+        RoundId, RoundReport, RunEnd, RunId, ServingVersion, TargetedProposal, VersionObservation,
         WorkingObjective,
     },
 };
@@ -148,7 +148,13 @@ fn objective() -> WorkingObjective {
             desired_outcome: "reliable delivery".into(),
             direction: "increase".into(),
             horizon: "1h".into(),
-            measures: vec![],
+            measures: vec![Measure {
+                population: "sender requests".into(),
+                quantity: "successful deliveries".into(),
+                unit: "fraction".into(),
+                denominator: Some("completed requests".into()),
+                window: "last hour".into(),
+            }],
             guardrails: vec![],
             assumptions: vec!["comparable load".into()],
             unknowns: vec!["missing receipts".into()],

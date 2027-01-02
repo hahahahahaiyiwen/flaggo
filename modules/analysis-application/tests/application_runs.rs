@@ -195,6 +195,20 @@ fn interpretation() -> Interpretation {
 }
 
 #[test]
+fn an_objective_needs_a_measure_and_inference_needs_support() {
+    let mut goal = interpretation();
+    goal.observation_refs.clear();
+    let declared = || Ok(Some("Reduce abandonment".to_owned()));
+    assert!(WorkingObjective::revise(None, Ok(None), goal.clone()).is_err());
+    assert!(WorkingObjective::revise(None, declared(), goal.clone()).is_ok());
+    goal.guardrails[0].unit = " ".into();
+    assert!(WorkingObjective::revise(None, declared(), goal.clone()).is_err());
+    let mut goal = interpretation();
+    goal.measures.clear();
+    assert!(WorkingObjective::revise(None, declared(), goal).is_err());
+}
+
+#[test]
 fn successful_intent_reads_establish_or_revise_the_objective_but_failed_reads_do_not() {
     let inference = interpretation();
     let absent = serde_json::from_value(

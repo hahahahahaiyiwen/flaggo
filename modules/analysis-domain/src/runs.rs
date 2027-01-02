@@ -54,6 +54,45 @@ pub struct Interpretation {
     pub rationale: String,
 }
 
+impl Interpretation {
+    fn validate(&self, origin: &ObjectiveOrigin) -> Result<(), AnalysisError> {
+        let blank = |s: &String| s.trim().is_empty();
+        if [
+            &self.beneficiary,
+            &self.desired_outcome,
+            &self.direction,
+            &self.horizon,
+            &self.rationale,
+        ]
+        .into_iter()
+        .any(blank)
+        {
+            return Err(AnalysisError::Agent(
+                "objective requires beneficiary, outcome, direction, horizon and rationale".into(),
+            ));
+        }
+        if self.measures.is_empty()
+            || self.measures.iter().chain(&self.guardrails).any(|m| {
+                [&m.population, &m.quantity, &m.unit, &m.window]
+                    .into_iter()
+                    .any(blank)
+                    || m.denominator.as_ref().is_some_and(blank)
+            })
+        {
+            return Err(AnalysisError::Agent(
+                "provide a measure; each measure and guardrail needs population, quantity, unit, window and a nonblank denominator if supplied".into(),
+            ));
+        }
+        if *origin == ObjectiveOrigin::Inferred && !self.observation_refs.iter().any(|r| !blank(r))
+        {
+            return Err(AnalysisError::Agent(
+                "an inferred objective requires supporting observations".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkingObjective {
     pub revision: u64,
@@ -62,6 +101,14 @@ pub struct WorkingObjective {
 }
 
 impl WorkingObjective {
+    pub fn is_current_for(&self, declaration: Option<&str>) -> bool {
+        let source = match &self.origin {
+            ObjectiveOrigin::Declared(text) => Some(text.as_str()),
+            ObjectiveOrigin::Inferred => None,
+        };
+        source == declaration && self.interpretation.validate(&self.origin).is_ok()
+    }
+
     /// The host supplies the owner read, not the analyst. A failed read cannot clear it.
     pub fn revise(
         previous: Option<&Self>,
@@ -72,6 +119,7 @@ impl WorkingObjective {
             Some(text) => ObjectiveOrigin::Declared(text),
             None => ObjectiveOrigin::Inferred,
         };
+        interpretation.validate(&origin)?;
         let revision = previous
             .map_or(0, |objective| objective.revision)
             .checked_add(1)
