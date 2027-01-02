@@ -104,22 +104,7 @@ impl AnalystSession for TetrisPlaygroundAgentProvider {
                 rules: serde_json::from_value(rules)
                     .map_err(|e| AnalysisError::Agent(e.to_string()))?,
             };
-            judgment = Judgment::Retain;
-            if policy.rules != proposal.rules {
-                if self.exit_scenario {
-                    let result = tools.run_python(&format!("coverage-{}", turn.attempt.attempt_id),
-                        "print(sql(\"SELECT COUNT(*) AS n FROM observations WHERE protocol_kind = 'decision.received'\")['rows'][0]['n'])").await?;
-                    if result["status"] != "succeeded"
-                        || !result["output"]
-                            .as_str()
-                            .and_then(|s| s.trim().parse::<u64>().ok())
-                            .is_some_and(|n| n > 0)
-                    {
-                        return Err(AnalysisError::Evidence(
-                            "missing demo decision receipts".into(),
-                        ));
-                    }
-                }
+            if tools.objective().await?.is_none() {
                 tools
                     .revise_objective(Interpretation {
                         beneficiary: "players".into(),
@@ -140,6 +125,23 @@ impl AnalystSession for TetrisPlaygroundAgentProvider {
                         rationale: analysis.findings.clone(),
                     })
                     .await?;
+            }
+            judgment = Judgment::Retain;
+            if policy.rules != proposal.rules {
+                if self.exit_scenario {
+                    let result = tools.run_python(&format!("coverage-{}", turn.attempt.attempt_id),
+                        "print(sql(\"SELECT COUNT(*) AS n FROM observations WHERE protocol_kind = 'decision.received'\")['rows'][0]['n'])").await?;
+                    if result["status"] != "succeeded"
+                        || !result["output"]
+                            .as_str()
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .is_some_and(|n| n > 0)
+                    {
+                        return Err(AnalysisError::Evidence(
+                            "missing demo decision receipts".into(),
+                        ));
+                    }
+                }
                 tools.propose_executable(proposal).await?;
                 judgment = Judgment::ChangeWarranted;
             }

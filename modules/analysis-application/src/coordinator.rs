@@ -229,6 +229,7 @@ impl AnalysisCoordinator {
             let files = lease.filesystem(&attempt).await?;
             let mut session = self.analyst.start_session(run).await?;
             let mut report = session.analyze(turn, files, tools.clone()).await?;
+            tools.validate_assessment(&report.assessment).await?;
             if let Some(versions) = tools.take_refreshed_versions().await {
                 report.assessment.versions = versions;
             }

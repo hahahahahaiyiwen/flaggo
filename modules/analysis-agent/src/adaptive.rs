@@ -51,6 +51,7 @@ pub trait ScopedSql: Send + Sync {
 
 #[async_trait]
 pub trait AnalystTools: ReportHistory + ScopedSql {
+    /// Latest interpretation only if its origin matches this turn's declaration.
     async fn objective(&self) -> Result<Option<WorkingObjective>, AnalysisError>;
     async fn revise_objective(
         &self,
@@ -66,6 +67,7 @@ pub trait AnalystTools: ReportHistory + ScopedSql {
     async fn describe(&self) -> Result<Value, AnalysisError>;
     /// A cell in this turn's interpreter. Live sql() calls use the host's scoped reader.
     async fn run_python(&self, execution_id: &str, code: &str) -> Result<Value, AnalysisError>;
+    /// Requires a current objective and a get_policy read of this target in this attempt.
     async fn propose_executable(
         &self,
         proposal: TargetedProposal,

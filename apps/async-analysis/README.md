@@ -62,6 +62,26 @@ application data; use only an authorized provider.
 | `FLAGGO_ANALYSIS_PYTHON_TIMEOUT_SECONDS` | `60` | Per-cell deadline including SQL calls |
 | `FLAGGO_ANALYSIS_PYTHON_MAX_OUTPUT_BYTES` | `16384` | Combined stdout/stderr capture per cell |
 
+## Application analyst
+
+The [round instructions](../../modules/analysis-agent/agent/prompts/application.md)
+guide the analyst through prior predictions, telemetry discovery, interacting
+decisions and comparisons across releases. A receipt is not proof of use;
+compare actual application and later outcomes before attributing improvement.
+
+`objective` returns only a working interpretation matching this attempt's
+declaration. `revise_objective` preserves the declaration verbatim or records
+an inference with supporting references. A changed declaration requires a new
+interpretation even for no change. With no declaration and no credible goal,
+return `InsufficientEvidence`, explaining the gap and what to observe next.
+The worker accepts no other judgment without a current interpretation.
+
+Before `propose_executable`, read `get_policy` for that exact target in this
+attempt. A read of another version is not sufficient. The host checks the
+objective and target, not the truth of an analyst's causal claims. Contract
+Service validates rules against the bound definition. Admission does not
+authorize activation.
+
 ## Scheduling and recovery
 
 The first run is due immediately. A busy workspace defers only that scope.

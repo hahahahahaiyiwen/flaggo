@@ -597,7 +597,9 @@ mod tests {
     use chrono::TimeDelta;
     use flaggo_analysis_domain::{
         AnalysisContractIdentity,
-        runs::{Interpretation, RoundId, ServingVersion, TargetedProposal, VersionObservation},
+        runs::{
+            Interpretation, Measure, RoundId, ServingVersion, TargetedProposal, VersionObservation,
+        },
     };
 
     async fn start(
@@ -690,11 +692,17 @@ mod tests {
                 desired_outcome: "delivery".into(),
                 direction: "increase".into(),
                 horizon: "1h".into(),
-                measures: vec![],
+                measures: vec![Measure {
+                    population: "sender requests".into(),
+                    quantity: "successful deliveries".into(),
+                    unit: "count".into(),
+                    denominator: None,
+                    window: "last hour".into(),
+                }],
                 guardrails: vec![],
                 assumptions: vec![],
                 unknowns: vec![],
-                observation_refs: vec![],
+                observation_refs: vec!["trace-1".into()],
                 rationale: "retries".into(),
             },
         )

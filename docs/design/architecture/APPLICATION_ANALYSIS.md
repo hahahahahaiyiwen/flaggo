@@ -2,7 +2,8 @@
 
 The [application worker](../../../apps/async-analysis/README.md) implements the scheduling,
 activity and recovery boundaries below. See the [interface map](../../../contracts/COMPONENTS.md#application-level-analysis-target-interfaces)
-for owners and exchanges. Analyst strategy and cutover qualification are separate milestones.
+for owners and exchanges. The [analyst instructions](../../../modules/analysis-agent/agent/prompts/application.md)
+guide each investigation; full-loop qualification is a separate milestone.
 
 The application is the unit of learning. An exact contract version is the
 unit of control. A release describes which code used which decisions; it is
@@ -97,8 +98,9 @@ Record the observation references, inferred origin and assumptions, the
 fraction of eligible requests abandoned within the observed request lifetime,
 and successful completion as a guardrail. Automatically adopt the interpreted
 goal; no approval queue is required. An inferred goal is a working assumption,
-not evidence that retries caused abandonment. With insufficient context,
-record uncertainty and seek observations rather than invent a target.
+not evidence that retries caused abandonment. If neither a declaration nor
+evidence supports a working goal, commit `InsufficientEvidence` without
+inventing one. Record the gap and observations needed; do not propose.
 
 On the next successful refresh, a supplied declaration takes precedence.
 Formalize it even if a previous interpretation looks similar. If the owner
@@ -106,6 +108,13 @@ clears it, infer and adopt a working objective again; **absence is not an
 off switch**. A failed read is not a clear. Revisit affected conclusions,
 retain useful history and keep unrelated opportunities separate from stated
 priorities. There is no objective prerequisite for serving a decision.
+
+The host exposes only a revision whose origin matches the current read,
+preserving superseded revisions for history and sealed submissions. Every
+declared round needs a matching interpretation, even when retaining a policy
+or abstaining. Each interpretation needs at least one defined measure;
+inference also needs observation references. These structural checks do
+not establish that an interpretation or a causal inference is correct.
 
 ## Discover telemetry and schedule work
 
@@ -142,6 +151,7 @@ even if traffic stops. Contract Service needs no telemetry query.
 
 ## Proposal and activation boundaries
 
+Read the exact policy in this attempt before making a new proposal.
 Record the observed release context, contract and executable digests and
 evidence actually used. A catalog change is an observation, not a termination
 event. Refresh affected assumptions; do not make a catalog hash the identity

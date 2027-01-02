@@ -22,8 +22,13 @@ use std::{
     time::Duration,
 };
 
+#[path = "analyst.rs"]
+mod analyst;
+
 struct World {
     now: Mutex<DateTime<Utc>>,
+    declaration: Mutex<Option<String>>,
+    outcomes: Mutex<Vec<(&'static str, &'static str)>>,
     catalog: Mutex<Vec<VersionObservation>>,
     attempts: Mutex<Vec<RoundAttempt>>,
     requests: Mutex<Vec<Value>>,
@@ -35,6 +40,8 @@ impl World {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             now: Mutex::new(hour(0)),
+            declaration: Mutex::new(Some("deliver reliably".into())),
+            outcomes: Mutex::new(vec![]),
             catalog: Mutex::new(vec![version("R1", 0), additional("T1")]),
             attempts: Mutex::new(vec![]),
             requests: Mutex::new(vec![]),
@@ -85,7 +92,7 @@ impl ApplicationDiscovery for World {
 #[async_trait]
 impl ApplicationCatalog for World {
     async fn declaration(&self, _: &AnalysisAuthority) -> Result<Option<String>, AnalysisError> {
-        Ok(Some("deliver reliably".into()))
+        Ok(self.declaration.lock().unwrap().clone())
     }
     async fn versions(&self, _: &AnalysisAuthority) -> Result<Vec<ServingVersion>, AnalysisError> {
         Ok(self
@@ -111,7 +118,11 @@ impl ApplicationCatalog for World {
             .clone();
         Ok(PolicySnapshot {
             serving,
-            definition: json!({"name":target.name}),
+            definition: if *target == version("R1", 0).serving.target {
+                management!("read-r1")["expected"]["body"]["contract"].clone()
+            } else {
+                json!({"name":target.name})
+            },
             rules: vec![],
         })
     }
@@ -138,7 +149,10 @@ impl TelemetryAnalysisStore for World {
         _: EvidenceQueryLimits,
     ) -> Result<Discovery, ReadError> {
         Ok(Discovery {
-            sources: vec![],
+            sources: vec![
+                serde_json::from_value(rollout()["reads"]["sources"]["request.completed"].clone())
+                    .unwrap(),
+            ],
             truncated: false,
         })
     }
@@ -165,6 +179,14 @@ impl TelemetryAnalysisStore for World {
                         value: release.clone(),
                     },
                 )]));
+            }
+        } else if request.sql == analyst::OUTCOMES {
+            for (id, result) in self.outcomes.lock().unwrap().iter() {
+                let text = |s: &str| EvidenceValue::Text { value: s.into() };
+                rows.push(std::collections::BTreeMap::from([
+                    ("observation_id".into(), text(id)),
+                    ("result".into(), text(result)),
+                ]));
             }
         }
         Ok(EvidenceQueryResult {
@@ -271,6 +293,7 @@ impl AnalystSession for Script {
             };
         } else {
             assert!(tools.report(None).await?.is_some());
+            tools.get_policy(&proposal.target).await?;
             if world.now() == hour(24) {
                 assert_eq!(turn.actual_wait, Some(TimeDelta::hours(24)));
                 assert!(!turn.versions[0].active_at(turn.now));

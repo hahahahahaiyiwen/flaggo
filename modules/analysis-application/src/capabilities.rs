@@ -3,8 +3,8 @@ use flaggo_analysis_agent::adaptive::{AnalystTools, Turn};
 use flaggo_analysis_domain::{
     AnalysisAuthority, AnalysisContractIdentity, AnalysisError,
     runs::{
-        AdmissionReceipt, CommittedReport, Interpretation, ObjectiveOrigin, PolicySnapshot,
-        RoundAttempt, TargetedProposal, VersionObservation, WorkingObjective,
+        AdmissionReceipt, Assessment, CommittedReport, Interpretation, Judgment, ObjectiveOrigin,
+        PolicySnapshot, RoundAttempt, TargetedProposal, VersionObservation, WorkingObjective,
     },
 };
 use flaggo_analysis_execution::{Interpreter, PythonRuntime};
@@ -195,6 +195,7 @@ impl Capabilities {
 #[derive(Default)]
 struct Inputs {
     refreshed_versions: Option<Vec<VersionObservation>>,
+    inspected: Vec<AnalysisContractIdentity>,
     queries: Vec<SavedQuery>,
     artifacts: Vec<String>,
 }
@@ -210,6 +211,37 @@ pub(crate) struct Tools {
 }
 
 impl Tools {
+    pub(crate) async fn validate_assessment(
+        &self,
+        assessment: &Assessment,
+    ) -> Result<(), AnalysisError> {
+        if assessment.rationale.trim().is_empty() || assessment.uncertainty.trim().is_empty() {
+            return Err(AnalysisError::Agent(
+                "state the reasoning and remaining uncertainty".into(),
+            ));
+        }
+        if self.declaration.is_none() && assessment.judgment == Judgment::InsufficientEvidence {
+            return Ok(());
+        }
+        if self.objective().await?.is_none() {
+            return Err(AnalysisError::Agent(
+                "interpret the current objective before concluding".into(),
+            ));
+        }
+        if assessment.judgment == Judgment::ChangeWarranted
+            && (assessment
+                .observation_refs
+                .iter()
+                .all(|r| r.trim().is_empty())
+                || assessment.expected_effect.trim().is_empty())
+        {
+            return Err(AnalysisError::Agent(
+                "a change needs supporting observations and a prediction".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn take_refreshed_versions(&self) -> Option<Vec<VersionObservation>> {
         self.inputs.lock().await.refreshed_versions.take()
     }
@@ -238,15 +270,24 @@ impl ReportHistory for Tools {
 impl AnalystTools for Tools {
     async fn objective(&self) -> Result<Option<WorkingObjective>, AnalysisError> {
         self.check().await?;
-        self.lease.objective().await
+        Ok(self
+            .lease
+            .objective()
+            .await?
+            .filter(|objective| match &objective.origin {
+                ObjectiveOrigin::Declared(text) => self.declaration.as_ref() == Some(text),
+                ObjectiveOrigin::Inferred => self.declaration.is_none(),
+            }))
     }
 
     async fn revise_objective(
         &self,
         interpretation: Interpretation,
     ) -> Result<WorkingObjective, AnalysisError> {
+        self.check().await?;
+        // A superseded interpretation still owns its revision number.
         let objective = WorkingObjective::revise(
-            self.objective().await?.as_ref(),
+            self.lease.objective().await?.as_ref(),
             Ok(self.declaration.clone()),
             interpretation,
         )?;
@@ -275,6 +316,7 @@ impl AnalystTools for Tools {
         if snapshot.serving.target != *target {
             return Err(AnalysisError::Contract("policy target mismatch".into()));
         }
+        self.inputs.lock().await.inspected.push(target.clone());
         Ok(snapshot)
     }
 
@@ -343,13 +385,15 @@ impl AnalystTools for Tools {
             .objective()
             .await?
             .ok_or_else(|| AnalysisError::Candidate("working objective required".into()))?;
-        let origin = self
-            .declaration
-            .clone()
-            .map_or(ObjectiveOrigin::Inferred, ObjectiveOrigin::Declared);
-        if objective.origin != origin {
+        if !self
+            .inputs
+            .lock()
+            .await
+            .inspected
+            .contains(&proposal.target)
+        {
             return Err(AnalysisError::Candidate(
-                "objective needs reinterpretation".into(),
+                "inspect the exact target with get_policy before proposing".into(),
             ));
         }
         if self
